@@ -27,6 +27,7 @@ private:
     bool m_Online6;
     double m_offline6Time;
     bool m_disableIPv6Msg;
+    bool m_disableAllMsg;
     
     int m_CPU;
     int m_CPUMax;
@@ -44,6 +45,7 @@ public:
     void setIpv4Online(bool online);
     void setIpv6Online(bool online);
     void setDisableIPv6Msg(bool disabled);
+    void setDisableAllMsg(bool disabled);
     void setCPU(int cpu);
     void shouldSendMsg();
     void resetMsg();

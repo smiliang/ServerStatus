@@ -35,6 +35,11 @@ void ClientObserver::setDisableIPv6Msg(bool disabled)
     m_disableIPv6Msg = disabled;
 }
 
+void ClientObserver::setDisableAllMsg(bool disabled)
+{
+    m_disableAllMsg = disabled;
+}
+
 void ClientObserver::setCPU(int cpu)
 {
     m_CPU = cpu;
@@ -56,6 +61,11 @@ void ClientObserver::setCPU(int cpu)
 
 void ClientObserver::shouldSendMsg()
 {
+    if (m_disableAllMsg)
+    {
+        return;
+    }
+
     int msgType = MSG_CLIENT_UNKNOWN;
     if (!m_Connected)
     {
