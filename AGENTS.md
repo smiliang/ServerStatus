@@ -15,7 +15,10 @@ ServerStatus reports host metrics to a C++ master server (`sergate`), which writ
 
 ```sh
 git submodule update --init
-cmake -S server -B build && cmake --build build   # requires CMake 3.15+, Boost, OpenSSL, Threads; CURL optional
+cmake -S server -B build -DCMAKE_POLICY_DEFAULT_CMP0167=NEW && cmake --build build
+# requires CMake 3.15+, C++20 compiler, Boost, OpenSSL, nlohmann_json, Threads; CURL optional.
+# The CMP0167 flag silences a policy warning emitted by the tgbot-cpp submodule's own
+# cmake_minimum_required(3.16); it cannot be set from the parent CMakeLists.txt.
 ./build/sergate -h                                  # show options: -c config, -d web-dir, -b bind, -p port, -v verbose
 python3 clients/client.py                            # after editing SERVER/PORT/USER/PASSWORD at the top
 python3 -m py_compile clients/client.py clients/client-psutil.py

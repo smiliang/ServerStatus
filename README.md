@@ -8,7 +8,7 @@ clients --(TCP, username:password, "update {json}")--> sergate --> status/json/s
 
 ## Requirements
 
-- Master server: CMake 3.15+, a C++11 compiler, Boost, OpenSSL, Threads (CURL optional), and the `server/tgbot-cpp` submodule.
+- Master server: CMake 3.15+, a C++20 compiler, Boost, OpenSSL, nlohmann_json, Threads (CURL optional), and the `server/tgbot-cpp` submodule.
 - Clients: Python 3, Bash, or Python 3 + `psutil`. `vnstat` is optional and only used for cumulative traffic totals.
 
 ## Master Server

@@ -316,11 +316,12 @@ void MessageBot::startBot()
         m_bot->getEvents().onAnyMessage([&](TgBot::Message::Ptr message) {
             if (!message->chat)
                 return;
-            if (StringTools::startsWith(message->text, "/start")) {
+            const std::string Text = message->text.value_or("");
+            if (Text.rfind("/start", 0) == 0) {
                 return;
             }
-            if (message->text.rfind("passwd ", 0) == 0) {
-                if (SecureEqual(message->text.substr(7), ChatPasswd)) {
+            if (Text.rfind("passwd ", 0) == 0) {
+                if (SecureEqual(Text.substr(7), ChatPasswd)) {
                     if (setChatId(message->chat->id))
                     {
                         m_bot->getApi().sendMessage(message->chat->id, "Connection succeeded.");
@@ -337,7 +338,7 @@ void MessageBot::startBot()
             }
         });
 
-        dbg_msg("Bot username: %s\n", m_bot->getApi().getMe()->username.c_str());
+        dbg_msg("Bot username: %s\n", m_bot->getApi().getMe()->username.value_or("").c_str());
         TgBot::TgLongPoll longPoll(*m_bot, 100, 1);
         while (!m_Stop.load()) {
             dbg_msg("Bot", "Long poll started \n");

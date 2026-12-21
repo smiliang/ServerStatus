@@ -14,11 +14,11 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libssl-dev libboost-system-dev libcurl4-openssl-dev
+          sudo apt-get install -y cmake libssl-dev libboost-dev libcurl4-openssl-dev nlohmann-json3-dev
           python3 -m pip install --user psutil
       - name: Build sergate
         run: |
-          cmake -S server -B build
+          cmake -S server -B build -DCMAKE_POLICY_DEFAULT_CMP0167=NEW
           cmake --build build -j2
       - name: Check Python, shell, and JS syntax
         run: |
@@ -37,10 +37,11 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libssl-dev libboost-system-dev libcurl4-openssl-dev
+          sudo apt-get install -y cmake libssl-dev libboost-dev libcurl4-openssl-dev nlohmann-json3-dev
       - name: Build with ASan/UBSan
         run: |
           cmake -S server -B build-asan \
+            -DCMAKE_POLICY_DEFAULT_CMP0167=NEW \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-sanitize-recover=all' \
             -DCMAKE_C_FLAGS='-fsanitize=address,undefined -fno-sanitize-recover=all' \
