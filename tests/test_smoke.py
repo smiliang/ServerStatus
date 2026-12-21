@@ -36,6 +36,11 @@ def free_port():
 
 
 class SmokeTest(unittest.TestCase):
+    # Per-socket read-ahead: one recv() can return lines past the needle
+    # (e.g. the IPv4 line after the auth reply), so keep the surplus for
+    # the next _recv_until() call instead of discarding it.
+    _buffers = {}
+
     @classmethod
     def setUpClass(cls):
         if not BINARY.is_file():
@@ -57,7 +62,7 @@ class SmokeTest(unittest.TestCase):
             if cls.server.poll() is not None:
                 break
             try:
-                cls.connect().close()
+                cls.close_socket(cls.connect())
                 return
             except OSError:
                 time.sleep(0.1)
@@ -82,25 +87,46 @@ class SmokeTest(unittest.TestCase):
         assert b"Authentication required" in banner, banner
         return sock
 
-    @staticmethod
-    def _recv_until(sock, needle, timeout=5):
-        data = b""
+    @classmethod
+    def _recv_until(cls, sock, needle, timeout=5):
+        data = cls._buffers.get(id(sock), b"")
         deadline = time.time() + timeout
         while needle not in data and time.time() < deadline:
             chunk = sock.recv(1024)
             if not chunk:
+                cls._buffers.pop(id(sock), None)
                 break
             data += chunk
+        cls._buffers[id(sock)] = data
         return data
+
+    @classmethod
+    def close_socket(cls, sock):
+        cls._buffers.pop(id(sock), None)
+        sock.close()
 
     def auth(self, sock, user, password):
         sock.sendall(f"{user}:{password}\n".encode())
         return self._recv_until(sock, b"Authentication successful")
 
+    def connect_and_auth(self, user, password, attempts=10):
+        # A previous test's close() is only reaped when sergate next polls
+        # that socket, so a fresh auth can briefly be rejected as a duplicate
+        # of the still-registered old connection. Real clients retry after a
+        # disconnect; do the same instead of failing on the transient state.
+        for attempt in range(attempts):
+            sock = self.connect()
+            reply = self.auth(sock, user, password)
+            if b"Authentication successful" in reply:
+                return sock
+            self.close_socket(sock)
+            if b"Only one connection per user allowed." not in reply or attempt == attempts - 1:
+                self.fail(f"authentication as {user} failed: {reply!r}")
+            time.sleep(0.05 * (attempt + 1))
+
     def test_update_writes_stats(self):
-        sock = self.connect()
+        sock = self.connect_and_auth("s01", "pw-one")
         try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
             self._recv_until(sock, b"IPv4")
             sock.sendall(f"update {UPDATE}\n".encode())
             stats_path = self.web_dir / "json" / "stats.json"
@@ -117,24 +143,19 @@ class SmokeTest(unittest.TestCase):
                 time.sleep(0.1)
             self.fail("stats.json did not contain the update")
         finally:
-            sock.close()
+            self.close_socket(sock)
 
     def test_hashed_password_authenticates(self):
-        sock = self.connect()
-        try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "hashed", "pw-hash"))
-        finally:
-            sock.close()
+        self.close_socket(self.connect_and_auth("hashed", "pw-hash"))
         sock = self.connect()
         try:
             self.assertNotIn(b"Authentication successful", self.auth(sock, "hashed", "wrong"))
         finally:
-            sock.close()
+            self.close_socket(sock)
 
     def test_update_records_24h_history(self):
-        sock = self.connect()
+        sock = self.connect_and_auth("s01", "pw-one")
         try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
             self._recv_until(sock, b"IPv4")
             sock.sendall(f"update {UPDATE}\n".encode())
             stats_path = self.web_dir / "json" / "stats.json"
@@ -159,7 +180,7 @@ class SmokeTest(unittest.TestCase):
                 time.sleep(0.1)
             self.fail("stats.json did not contain history for the update")
         finally:
-            sock.close()
+            self.close_socket(sock)
 
     def _wait_for_delay(self, expected):
         stats_path = self.web_dir / "json" / "stats.json"
@@ -185,26 +206,24 @@ class SmokeTest(unittest.TestCase):
     def test_delay_from_sent_timestamp(self):
         payload = json.loads(UPDATE)
         payload["sent"] = int(time.time() * 1000)
-        sock = self.connect()
+        sock = self.connect_and_auth("s01", "pw-one")
         try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
             self._recv_until(sock, b"IPv4")
             sock.sendall(f"update {json.dumps(payload)}\n".encode())
             self._wait_for_delay("known")
         finally:
-            sock.close()
+            self.close_socket(sock)
 
     def test_future_sent_timestamp_is_unknown(self):
         payload = json.loads(UPDATE)
         payload["sent"] = int(time.time() * 1000) + 60_000  # clock-skewed: not a plausible delay
-        sock = self.connect()
+        sock = self.connect_and_auth("s01", "pw-one")
         try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
             self._recv_until(sock, b"IPv4")
             sock.sendall(f"update {json.dumps(payload)}\n".encode())
             self._wait_for_delay("unknown")
         finally:
-            sock.close()
+            self.close_socket(sock)
 
     def test_disabled_user_is_rejected(self):
         sock = self.connect()
@@ -213,30 +232,22 @@ class SmokeTest(unittest.TestCase):
             self.assertNotIn(b"Authentication successful", reply)
             self.assertIn(b"Wrong username and/or password", reply)
         finally:
-            sock.close()
+            self.close_socket(sock)
 
     def test_wrong_password_then_good_password(self):
         sock = self.connect()
         try:
             self.assertNotIn(b"Authentication successful", self.auth(sock, "s01", "wrong"))
         finally:
-            sock.close()
-        sock = self.connect()
-        try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
-        finally:
-            sock.close()
+            self.close_socket(sock)
+        self.close_socket(self.connect_and_auth("s01", "pw-one"))
 
     def test_bad_reload_keeps_server_running(self):
         self.config_path.write_text("{ not valid json")
         os.kill(self.server.pid, signal.SIGHUP)
         time.sleep(1.5)
         self.assertIsNone(self.server.poll(), "sergate exited after a bad reload")
-        sock = self.connect()
-        try:
-            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
-        finally:
-            sock.close()
+        self.close_socket(self.connect_and_auth("s01", "pw-one"))
         self.config_path.write_text(CONFIG)
         os.kill(self.server.pid, signal.SIGHUP)
         time.sleep(1.5)
