@@ -66,6 +66,18 @@ echo "ServerStatus Client Setup Script"
 echo "https://github.com/BotoX/ServerStatus"
 echo
 
+SKIP=false
+
+# Escape a value for safe use in a sed replacement (delimiter: |).
+sed_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/|/\\|/g'
+}
+
+# Escape a value for inclusion in a JSON string literal.
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
 echo "Which client implementation do you want to use? [${bold}python${normal}, python-psutil, bash]"
 user_input "python" "python-psutil" "bash"
 CLIENT="${answer,,}"
@@ -96,7 +108,7 @@ elif [ "$CLIENT" == "bash" ] && [ -f "${CWD}/serverstatus-client.sh" ]; then
 	fi
 fi
 
-if [ ! $SKIP ]; then
+if [ ! "$SKIP" ]; then
 	echo "What is your status servers address (${bold}DNS${normal} or IP)?"
 	user_input
 	SERVER="$answer"
@@ -128,7 +140,7 @@ echo -e "Client implementation:\t${bold}$CLIENT${normal}"
 echo -e "Status server address:\t${bold}$SERVER${normal}"
 echo -e "Status server port:\t${bold}$PORT${normal}"
 echo -e "Username:\t\t${bold}$USERNAME${normal}"
-echo -e "Password:\t\t${bold}$PASSWORD${normal}"
+echo -e "Password:\t\t${bold}***${normal}"
 echo
 
 echo "Is this correct? [${bold}yes${normal}/no]"
@@ -142,10 +154,10 @@ fi
 
 if [ "$CLIENT" == "python" ]; then
 	echo "Magic going on..."
-	curl -L "$PYTHON_CLIENT" | sed -e "0,/^SERVER = .*$/s//SERVER = \"${SERVER}\"/" \
-		-e "0,/^PORT = .*$/s//PORT = ${PORT}/" \
-		-e "0,/^USER = .*$/s//USER = \"${USERNAME}\"/" \
-		-e "0,/^PASSWORD = .*$/s//PASSWORD = \"${PASSWORD}\"/" > "${CWD}/serverstatus-client.py"
+	curl -fsSL "$PYTHON_CLIENT" | sed -e "0,/^SERVER = .*$/s|.*|SERVER = \"$(sed_escape "$SERVER")\"|" \
+		-e "0,/^PORT = .*$/s|.*|PORT = $(sed_escape "$PORT")|" \
+		-e "0,/^USER = .*$/s|.*|USER = \"$(sed_escape "$USERNAME")\"|" \
+		-e "0,/^PASSWORD = .*$/s|.*|PASSWORD = \"$(sed_escape "$PASSWORD")\"|" > "${CWD}/serverstatus-client.py"
 	chmod +x "${CWD}/serverstatus-client.py"
 	CLIENT_BIN="${CWD}/serverstatus-client.py"
 	echo
@@ -153,10 +165,10 @@ if [ "$CLIENT" == "python" ]; then
 
 elif [ "$CLIENT" == "python-psutil" ]; then
 	echo "Magic going on..."
-	curl -L "$PYTHONPSUTIL_CLIENT" | sed -e "0,/^SERVER = .*$/s//SERVER = \"${SERVER}\"/" \
-		-e "0,/^PORT = .*$/s//PORT = ${PORT}/" \
-		-e "0,/^USER = .*$/s//USER = \"${USERNAME}\"/" \
-		-e "0,/^PASSWORD = .*$/s//PASSWORD = \"${PASSWORD}\"/" > "${CWD}/serverstatus-client-psutil.py"
+	curl -fsSL "$PYTHONPSUTIL_CLIENT" | sed -e "0,/^SERVER = .*$/s|.*|SERVER = \"$(sed_escape "$SERVER")\"|" \
+		-e "0,/^PORT = .*$/s|.*|PORT = $(sed_escape "$PORT")|" \
+		-e "0,/^USER = .*$/s|.*|USER = \"$(sed_escape "$USERNAME")\"|" \
+		-e "0,/^PASSWORD = .*$/s|.*|PASSWORD = \"$(sed_escape "$PASSWORD")\"|" > "${CWD}/serverstatus-client-psutil.py"
 	chmod +x "${CWD}/serverstatus-client-psutil.py"
 	CLIENT_BIN="${CWD}/serverstatus-client-psutil.py"
 	echo
@@ -164,10 +176,10 @@ elif [ "$CLIENT" == "python-psutil" ]; then
 
 elif [ "$CLIENT" == "bash" ]; then
 	echo "Magic going on..."
-	curl -L "$BASH_CLIENT" | sed -e "0,/^SERVER=.*$/s//SERVER=\"${SERVER}\"/" \
-		-e "0,/^PORT=.*$/s//PORT=${PORT}/" \
-		-e "0,/^USER=.*$/s//USER=\"${USERNAME}\"/" \
-		-e "0,/^PASSWORD=.*$/s//PASSWORD=\"${PASSWORD}\"/" > "${CWD}/serverstatus-client.sh"
+	curl -fsSL "$BASH_CLIENT" | sed -e "0,/^SERVER=.*$/s|.*|SERVER=\"$(sed_escape "$SERVER")\"|" \
+		-e "0,/^PORT=.*$/s|.*|PORT=$(sed_escape "$PORT")|" \
+		-e "0,/^USER=.*$/s|.*|USER=\"$(sed_escape "$USERNAME")\"|" \
+		-e "0,/^PASSWORD=.*$/s|.*|PASSWORD=\"$(sed_escape "$PASSWORD")\"|" > "${CWD}/serverstatus-client.sh"
 	chmod +x "${CWD}/serverstatus-client.sh"
 	CLIENT_BIN="${CWD}/serverstatus-client.sh"
 	echo
@@ -382,7 +394,7 @@ __EOF__
 	echo "Done."
 fi
 
-if [ ! $SKIP ]; then
+if [ ! "$SKIP" ]; then
 	echo
 	echo "In case you haven't already added the new client to the master server:"
 	echo
@@ -392,8 +404,8 @@ if [ ! $SKIP ]; then
 	echo -e "\t\t\t\"type\": \"Change me\","
 	echo -e "\t\t\t\"host\": \"Change me\","
 	echo -e "\t\t\t\"location\": \"Change me\","
-	echo -e "\t\t\t\"username\": \"$USERNAME\","
-	echo -e "\t\t\t\"password\": \"$PASSWORD\","
+	echo -e "\t\t\t\"username\": \"$(json_escape "$USERNAME")\","
+	echo -e "\t\t\t\"password\": \"$(json_escape "$PASSWORD")\","
 	echo -e "\t\t},"
 fi
 

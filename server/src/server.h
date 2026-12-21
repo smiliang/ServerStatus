@@ -22,6 +22,15 @@ class CServer
 	};
 	CClient m_aClients[NET_MAX_CLIENTS];
 
+	struct CFailedAuth
+	{
+		NETADDR m_Addr;
+		int m_Count;
+		int64 m_FirstFailure;
+		bool m_Active;
+	};
+	CFailedAuth m_aFailedAuth[NET_MAX_CLIENTS];
+
 	CNetwork m_Network;
 	CNetBan m_NetBan;
 
@@ -37,6 +46,8 @@ public:
 	void Update();
 	void Send(int ClientID, const char *pLine);
 	void Shutdown();
+	void RecordFailedAuth(const NETADDR *pAddr);
+	void ClearFailedAuth(const NETADDR *pAddr);
 
 	CNetwork *Network() { return &m_Network; }
 	CNetBan *NetBan() { return &m_NetBan; }

@@ -28,6 +28,8 @@ Options: `-v` verbose, `-c` config file, `-d` web directory, `-b` bind address, 
 
 Edit `server/config.json`. Each entry under `"servers"` needs `username`, `password`, and display fields (`name`, `type`, `host`, `location`). Add `"disabled": true` to hide a server and reject its authentication. Optional per-client Telegram alert controls: `"IPv6MsgDisabled": true` and `"AllMsgDisabled": true`.
 
+Prefer storing passwords hashed instead of in plaintext. Generate a hash with `python3 other/hash-password.py '<password>'` and use the `$sha256$<salt>$<digest>` output as the `"password"` value; clients keep sending the plaintext password and `sergate` verifies it. Plaintext values are still accepted for existing deployments. Failed logins are throttled per IP (60s ban after 3 failures in 5 minutes, escalating to 5 and 30 minutes), so a single typo never locks out a legitimate client.
+
 Send `SIGHUP` to reload the config; a malformed config is logged and the previous configuration is kept. The server caps at 32 clients and allows one connection per user and per IP address.
 
 ### Telegram alerts (optional)

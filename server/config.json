@@ -6,7 +6,7 @@
 			"type": "Dedicated Server",
 			"host": "GenericServerHost123",
 			"location": "Austria",
-			"password": "some-hard-to-guess-copy-paste-password"
+			"password": "$sha256$304cfa67d2fff23aae3d05fd5b6ab6c8$e2889b5071ed3a75577704ee45eb83533dffede470613b0b9348f4cce591b2a7"
 		},
 		{
 			"username": "bs01",

@@ -227,6 +227,11 @@ MessageBot::MessageBot()
 {
 }
 
+MessageBot::~MessageBot()
+{
+	delete m_bot;
+}
+
 bool MessageBot::setChatId(int64_t chatId)
 {
     m_chatId.store(chatId);
@@ -264,7 +269,12 @@ void MessageBot::readChatId()
         io_close(file);
         return;
     }
-    io_read(file, pFileData, fileSize);
+    if(io_read(file, pFileData, fileSize) != (unsigned)fileSize)
+    {
+        io_close(file);
+        free(pFileData);
+        return;
+    }
     pFileData[fileSize] = 0;
     io_close(file);
     
@@ -299,9 +309,13 @@ void MessageBot::startBot()
     try {
         m_bot = new TgBot::Bot(pBotToken);
         m_bot->getEvents().onCommand("start", [&](TgBot::Message::Ptr message) {
+            if (!message->chat)
+                return;
             m_bot->getApi().sendMessage(message->chat->id, "Hi!");
         });
         m_bot->getEvents().onAnyMessage([&](TgBot::Message::Ptr message) {
+            if (!message->chat)
+                return;
             if (StringTools::startsWith(message->text, "/start")) {
                 return;
             }

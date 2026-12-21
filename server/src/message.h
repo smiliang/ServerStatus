@@ -64,6 +64,7 @@ private:
     
 public:
     MessageBot();
+	~MessageBot();
     void Stop() { m_Stop.store(true); }
     void startBot();
     void sendMessage(char *msg);

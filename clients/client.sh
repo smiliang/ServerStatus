@@ -180,7 +180,7 @@ else
 	exit 1
 fi
 
-CHECK_IP_FILE="/tmp/serverstatus-check-ip-$$"
+CHECK_IP_FILE="$(mktemp -t serverstatus-check-ip.XXXXXX 2> /dev/null || echo "/tmp/serverstatus-check-ip-$$-$RANDOM")"
 RUNNING=true
 trap 'RUNNING=false' SIGINT SIGTERM
 

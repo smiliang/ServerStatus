@@ -7,8 +7,9 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0">
 		<meta name="description" content="ServerStatus">
 		<meta name="author" content="BotoX">
-		<link rel="stylesheet" href="https://netdna.bootstrapcdn.com/bootstrap/3.0.3/css/bootstrap.min.css">
-		<link rel="stylesheet" href="https://netdna.bootstrapcdn.com/bootstrap/3.0.3/css/bootstrap-theme.min.css">
+		<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'">
+		<link rel="stylesheet" href="vendor/css/bootstrap-3.0.3.min.css">
+		<link rel="stylesheet" href="vendor/css/bootstrap-theme-3.0.3.min.css">
 		<link rel="stylesheet" href="css/dark.css" title="dark">
 		<link rel="stylesheet" href="css/light.css" title="light">
 		<style>
@@ -17,11 +18,6 @@
 				padding-bottom: 30px;
 			}
 		</style>
-		<!-- HTML5 shim and Respond.js IE8 support of HTML5 elements and media queries -->
-		<!--[if lt IE 9]>
-			<script src="https://oss.maxcdn.com/libs/html5shiv/3.7.0/html5shiv.js"></script>
-			<script src="https://oss.maxcdn.com/libs/respond.js/1.3.0/respond.min.js"></script>
-		<![endif]-->
 	</head>
 	<body>
 		<div role="navigation" class="navbar navbar-inverse navbar-fixed-top">
@@ -41,8 +37,8 @@
 							<li class="dropdown">
 								<a data-toggle="dropdown" class="dropdown-toggle" href="#">Style<b class="caret"></b></a>
 								<ul class="dropdown-menu">
-									<li><a href="#" onclick="setActiveStyleSheet('dark')">Dark</a></li>
-									<li><a href="#" onclick="setActiveStyleSheet('light')">Light</a></li>
+							<li><a href="#" data-style="dark">Dark</a></li>
+							<li><a href="#" data-style="light">Light</a></li>
 								</ul>
 							</li>
 						</ul>
@@ -98,8 +94,8 @@
 				<a href="https://github.com/BotoX/ServerStatus">ServerStatus</a>
 			</p>
 		</div>
-		<script src="https://code.jquery.com/jquery-1.10.2.min.js"></script>
-		<script src="https://netdna.bootstrapcdn.com/bootstrap/3.0.3/js/bootstrap.min.js"></script>
+		<script src="vendor/js/jquery-1.10.2.min.js"></script>
+		<script src="vendor/js/bootstrap-3.0.3.min.js"></script>
 		<script src="js/serverstatus.js"></script>
 	</body>
 </html>

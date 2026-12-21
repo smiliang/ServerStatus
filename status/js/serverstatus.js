@@ -387,3 +387,10 @@ window.onunload = function(e) {
 var cookie = readCookie("style");
 var title = cookie ? cookie : getPreferredStyleSheet();
 setActiveStyleSheet(title);
+
+document.querySelectorAll("[data-style]").forEach(function(link) {
+	link.addEventListener("click", function(event) {
+		event.preventDefault();
+		setActiveStyleSheet(link.getAttribute("data-style"));
+	});
+});
