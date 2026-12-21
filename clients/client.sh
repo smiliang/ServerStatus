@@ -5,147 +5,286 @@ PORT=35601
 USER="s01"
 PASSWORD="some-hard-to-guess-copy-paste-password"
 INTERVAL=1 # Update interval
-
+SSLENABLED=0
+SSLCERTPATH="ssl cert file path"
+TRAFFIC_RST_DAY=1
 
 command_exists () {
 	type "$1" &> /dev/null ;
 }
 
-if command_exists netcat; then
-	NETBIN="netcat"
+days_in_month () {
+	local year=$1 month=$2
+	case $month in
+		1|3|5|7|8|10|12)
+			echo 31
+			;;
+		4|6|9|11)
+			echo 30
+			;;
+		2)
+			if (( (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 )); then
+				echo 29
+			else
+				echo 28
+			fi
+			;;
+	esac
+}
+
+check_network () {
+	local host port
+	if [[ $1 == 4 ]]; then
+		host="ipv4.google.com"
+	else
+		host="ipv6.google.com"
+	fi
+	for port in 80 443; do
+		if command_exists timeout; then
+			if timeout 2 bash -c 'exec 3<>/dev/tcp/$1/$2' _ "$host" "$port" 2> /dev/null; then
+				return 0
+			fi
+		elif bash -c 'exec 3<>/dev/tcp/$1/$2' _ "$host" "$port" 2> /dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+network_speed () {
+	local totals rx tx i sum_rx sum_tx l
+	totals=$(awk 'NR > 2 { iface = $1; sub(/:$/, "", iface); if (iface == "lo" || iface ~ /tun/ || iface ~ /veth/ || iface ~ /docker/ || iface ~ /^br-/) next; rx += $2; tx += $10 } END { print rx + 0, tx + 0 }' /proc/net/dev 2> /dev/null)
+	read -r rx tx <<< "$totals"
+	rx=${rx:-0}
+	tx=${tx:-0}
+	RX_HIST+=("$rx")
+	TX_HIST+=("$tx")
+	if (( ${#RX_HIST[@]} > 10 )); then
+		RX_HIST=("${RX_HIST[@]:1}")
+		TX_HIST=("${TX_HIST[@]:1}")
+	fi
+	sum_rx=0
+	sum_tx=0
+	for (( i = 1; i < ${#RX_HIST[@]}; i++ )); do
+		sum_rx=$(( sum_rx + RX_HIST[i] - RX_HIST[i - 1] ))
+		sum_tx=$(( sum_tx + TX_HIST[i] - TX_HIST[i - 1] ))
+	done
+	l=${#RX_HIST[@]}
+	if (( l > 0 && INTERVAL > 0 )); then
+		SpeedRx=$(( sum_rx / l / INTERVAL ))
+		SpeedTx=$(( sum_tx / l / INTERVAL ))
+	else
+		SpeedRx=0
+		SpeedTx=0
+	fi
+}
+
+detect_vnstat () {
+	VNSTAT_MODE="none"
+	DEFAULT_NIC=""
+	if ! command_exists vnstat; then
+		return
+	fi
+	local probe
+	probe=$(vnstat --dumpdb 2> /dev/null || true)
+	if [[ -z $probe ]]; then
+		return
+	elif [[ $probe == *"Unknown parameter"* ]]; then
+		VNSTAT_MODE="json"
+		DEFAULT_NIC=$(ip -o -4 route show to default 2> /dev/null | head -n 1 | awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") print $(i + 1) }')
+	else
+		VNSTAT_MODE="dumpdb"
+	fi
+}
+
+vnstat_json_traffic () {
+	local today month year last_day rst_day prev_month prev_year prev_last prev_rst m d rx tx
+	NET_IN=0
+	NET_OUT=0
+	if ! command_exists jq || [[ -z $DEFAULT_NIC ]]; then
+		return
+	fi
+	today=$(( 10#$(date +%d) ))
+	month=$(( 10#$(date +%m) ))
+	year=$(( 10#$(date +%Y) ))
+	last_day=$(days_in_month "$year" "$month")
+	if (( TRAFFIC_RST_DAY < last_day )); then
+		rst_day=$TRAFFIC_RST_DAY
+	else
+		rst_day=$last_day
+	fi
+	if (( month > 1 )); then
+		prev_month=$(( month - 1 ))
+		prev_year=$year
+	else
+		prev_month=12
+		prev_year=$(( year - 1 ))
+	fi
+	prev_last=$(days_in_month "$prev_year" "$prev_month")
+	if (( TRAFFIC_RST_DAY < prev_last )); then
+		prev_rst=$TRAFFIC_RST_DAY
+	else
+		prev_rst=$prev_last
+	fi
+	while read -r m d rx tx; do
+		[[ -n $m && -n $d && -n $rx && -n $tx ]] || continue
+		if (( today < rst_day )) && { (( m == month )) || { (( m == prev_month )) && (( d >= prev_rst )); }; }; then
+			NET_IN=$(( NET_IN + rx ))
+			NET_OUT=$(( NET_OUT + tx ))
+		elif (( today >= rst_day )) && (( m == month && d >= rst_day )); then
+			NET_IN=$(( NET_IN + rx ))
+			NET_OUT=$(( NET_OUT + tx ))
+		fi
+	done < <(vnstat --json 2> /dev/null | jq -r --arg nic "$DEFAULT_NIC" '.interfaces[] | select(.name == $nic) | .traffic.day[] | "\(.date.month) \(.date.day) \(.rx) \(.tx)"' 2> /dev/null)
+}
+
+get_traffic () {
+	NET_IN=0
+	NET_OUT=0
+	case $VNSTAT_MODE in
+		dumpdb)
+			local line rx_mb tx_mb
+			line=$(vnstat --dumpdb 2> /dev/null | awk -F';' '$1 == "m" && $2 == "0" { print $4, $5; exit }')
+			read -r rx_mb tx_mb <<< "$line"
+			if [[ $rx_mb =~ ^[0-9]+$ && $tx_mb =~ ^[0-9]+$ ]]; then
+				NET_IN=$(( rx_mb * 1024 * 1024 ))
+				NET_OUT=$(( tx_mb * 1024 * 1024 ))
+			fi
+			;;
+		json)
+			vnstat_json_traffic
+			;;
+	esac
+}
+
+meminfo_value () {
+	awk -v key="$1" '$1 == key { print $2; exit }' /proc/meminfo 2> /dev/null
+}
+
+if (( SSLENABLED )); then
+	if command_exists ncat; then
+		NETCMD=(ncat --ssl --ssl-verify)
+		if [[ -n $SSLCERTPATH && -f $SSLCERTPATH ]]; then
+			NETCMD+=(--ssl-trustfile "$SSLCERTPATH")
+		fi
+	else
+		echo "SSL enabled but ncat not found, install ncat." >&2
+		exit 1
+	fi
+elif command_exists netcat; then
+	NETCMD=(netcat)
 elif command_exists nc; then
-	NETBIN="nc"
+	NETCMD=(nc)
 else
-	echo "netcat not found, install it."
+	echo "netcat not found, install it." >&2
 	exit 1
 fi
 
+CHECK_IP_FILE="/tmp/serverstatus-check-ip-$$"
 RUNNING=true
-clean_up () {
-	echo "Quit." >&2
-	RUNNING=false
-	rm -f /tmp/fuckbash
-}
-
-trap clean_up SIGINT SIGTERM EXIT
-STRING=""
+trap 'RUNNING=false' SIGINT SIGTERM
 
 while $RUNNING; do
-	rm -f /tmp/fuckbash
+	rm -f "$CHECK_IP_FILE"
 	PREV_TOTAL=0
 	PREV_IDLE=0
 	AUTH=true
 	TIMER=0
+	RX_HIST=()
+	TX_HIST=()
+	detect_vnstat
+	network_speed
 
 	while $RUNNING; do
 		if $AUTH; then
 			echo "${USER}:${PASSWORD}"
 			AUTH=false
 		fi
-		sleep $INTERVAL
+		sleep "$INTERVAL"
 		if ! $RUNNING; then
 			exit 0
 		fi
 
-		# Connectivity
-		if [ $TIMER -le 0 ]; then
-			if [ -f /tmp/fuckbash ]; then
-				CHECK_IP=$(</tmp/fuckbash)
-				IP6_ADDR="2001:4860:4860::8888"
-				IP4_ADDR="8.8.8.8"
-				if [ "$CHECK_IP" == "4" ]; then
-					if ping -i 0.2 -c 3 -w 3 $IP4_ADDR &> /dev/null; then
-						Online="\"online4\": true, "
+		Online=""
+		if (( TIMER <= 0 )); then
+			if [[ -f $CHECK_IP_FILE ]]; then
+				CHECK_IP=$(<"$CHECK_IP_FILE")
+				if [[ $CHECK_IP == 4 ]]; then
+					if check_network 4; then
+						Online='"online4": true, '
 					else
-						Online="\"online4\": false, "
+						Online='"online4": false, '
 					fi
-					TIMER=10
-				elif [ "$CHECK_IP" == "6" ]; then
-					if ping6 -i 0.2 -c 3 -w 3 $IP6_ADDR &> /dev/null; then
-						Online="\"online6\": true, "
+				elif [[ $CHECK_IP == 6 ]]; then
+					if check_network 6; then
+						Online='"online6": true, '
 					else
-						Online="\"online6\": false, "
+						Online='"online6": false, '
 					fi
-					TIMER=10
 				fi
+				TIMER=120
 			fi
 		else
-			let TIMER-=1*INTERVAL
+			(( TIMER -= INTERVAL ))
 		fi
 
-		# Uptime
-		Uptime=$(awk '{ print int($1) }' /proc/uptime)
+		Uptime=$(awk '{ print int($1) }' /proc/uptime 2> /dev/null)
+		Uptime=${Uptime:-0}
+		Load=$(awk '{ print $1 }' /proc/loadavg 2> /dev/null)
+		Load=${Load:-0}
 
-		# Load Average
-		Load=$(awk '{ print $1 }' /proc/loadavg)
+		MemTotal=$(meminfo_value "MemTotal:"); MemTotal=${MemTotal:-0}
+		MemFree=$(meminfo_value "MemFree:"); MemFree=${MemFree:-0}
+		Cached=$(meminfo_value "Cached:"); Cached=${Cached:-0}
+		MemUsed=$(( MemTotal - Cached - MemFree ))
+		SwapTotal=$(meminfo_value "SwapTotal:"); SwapTotal=${SwapTotal:-0}
+		SwapFree=$(meminfo_value "SwapFree:"); SwapFree=${SwapFree:-0}
+		SwapUsed=$(( SwapTotal - SwapFree ))
 
-		# Memory
-		MemTotal=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-		MemFree=$(awk '/MemFree/ {print $2}' /proc/meminfo)
-		Cached=$(awk '/\<Cached\>/ {print $2}' /proc/meminfo)
-		MemUsed=$(($MemTotal - ($Cached + $MemFree)))
-		SwapTotal=$(awk '/SwapTotal/ {print $2}' /proc/meminfo)
-		SwapFree=$(awk '/SwapFree/ {print $2}' /proc/meminfo)
-		SwapUsed=$(($SwapTotal - $SwapFree))
+		HDD_TOTAL=0
+		HDD_USED=0
+		HDD_LINE=$(df -Tlm --total -t ext4 -t ext3 -t ext2 -t reiserfs -t jfs -t ntfs -t fat32 -t btrfs -t fuseblk -t zfs -t simfs -t xfs 2> /dev/null | tail -n 1)
+		if [[ -n $HDD_LINE ]]; then
+			HDD_TOTAL=$(awk '{ print $3 }' <<< "$HDD_LINE"); HDD_TOTAL=${HDD_TOTAL:-0}
+			HDD_USED=$(awk '{ print $4 }' <<< "$HDD_LINE"); HDD_USED=${HDD_USED:-0}
+		fi
 
-		# Disk
-		HDD=$(df -Tlm --total -t ext4 -t ext3 -t ext2 -t reiserfs -t jfs -t ntfs -t fat32 -t btrfs -t fuseblk -t zfs -t simfs -t xfs 2>/dev/null | tail -n 1)
-		HDDTotal=$(echo -n ${HDD} | awk '{ print $3 }')
-		HDDUsed=$(echo -n ${HDD} | awk '{ print $4 }')
-
-		# CPU
-		# Get the total CPU statistics, discarding the 'cpu ' prefix.
-		CPU=($(sed -n 's/^cpu\s//p' /proc/stat))
-		IDLE=${CPU[3]} # Just the idle CPU time.
-		# Calculate the total CPU time.
+		CPU=($(sed -n 's/^cpu\s//p' /proc/stat 2> /dev/null))
+		IDLE=${CPU[3]:-0}
 		TOTAL=0
 		for VALUE in "${CPU[@]}"; do
-			let "TOTAL=$TOTAL+$VALUE"
+			TOTAL=$(( TOTAL + VALUE ))
 		done
-		# Calculate the CPU usage since we last checked.
-		let "DIFF_IDLE=$IDLE-$PREV_IDLE"
-		let "DIFF_TOTAL=$TOTAL-$PREV_TOTAL"
-		let "DIFF_USAGE=(1000*($DIFF_TOTAL-$DIFF_IDLE)/$DIFF_TOTAL+5)/10"
-		# Remember the total and idle CPU times for the next check.
+		DIFF_IDLE=$(( IDLE - PREV_IDLE ))
+		DIFF_TOTAL=$(( TOTAL - PREV_TOTAL ))
+		if (( DIFF_TOTAL > 0 )); then
+			DIFF_USAGE=$(( (1000 * (DIFF_TOTAL - DIFF_IDLE) / DIFF_TOTAL + 5) / 10 ))
+		else
+			DIFF_USAGE=0
+		fi
 		PREV_TOTAL="$TOTAL"
 		PREV_IDLE="$IDLE"
 
-		# Network traffic
-		NET=($(grep ":" /proc/net/dev | grep -v -e "lo" -e "tun" | awk '{a+=$2}{b+=$10}END{print a,b}'))
-		NetRx="${NET[0]}"
-		NetTx="${NET[1]}"
-		if [ "$PREV_NetRx" == "" ]; then
-			PREV_NetRx="$NetRx"
-			PREV_NetTx="$NetTx"
-		fi
-		let "SpeedRx=($NetRx-$PREV_NetRx)/$INTERVAL"
-		let "SpeedTx=($NetTx-$PREV_NetTx)/$INTERVAL"
-		PREV_NetRx="$NetRx"
-		PREV_NetTx="$NetTx"
+		network_speed
+		get_traffic
 
-		echo -e "update {$Online \"uptime\": $Uptime, \"load\": $Load, \"memory_total\": $MemTotal, \"memory_used\": $MemUsed, \"swap_total\": $SwapTotal, \"swap_used\": $SwapUsed, \"hdd_total\": $HDDTotal, \"hdd_used\": $HDDUsed, \"cpu\": ${DIFF_USAGE}.0, \"network_rx\": $SpeedRx, \"network_tx\": $SpeedTx }"
-	done | $NETBIN $SERVER $PORT | while IFS= read -r -d $'\0' x; do
-		if [ ! -f /tmp/fuckbash ]; then
-			if grep -q "IPv6" <<< "$x"; then
-				echo "Connected." >&2
-				echo 4 > /tmp/fuckbash
-				exit 0
-			elif grep -q "IPv4" <<< "$x"; then
-				echo "Connected." >&2
-				echo 6 > /tmp/fuckbash
-				exit 0
+		printf 'update {%s"uptime": %s, "load": %s, "memory_total": %s, "memory_used": %s, "swap_total": %s, "swap_used": %s, "hdd_total": %s, "hdd_used": %s, "cpu": %s.0, "network_rx": %s, "network_tx": %s, "network_in": %s, "network_out": %s, "traffic_rst_day": %s }\n' "$Online" "$Uptime" "$Load" "$MemTotal" "$MemUsed" "$SwapTotal" "$SwapUsed" "$HDD_TOTAL" "$HDD_USED" "$DIFF_USAGE" "$SpeedRx" "$SpeedTx" "$NET_IN" "$NET_OUT" "$TRAFFIC_RST_DAY"
+	done | "${NETCMD[@]}" "$SERVER" "$PORT" | while IFS= read -r line; do
+		if [[ ! -f $CHECK_IP_FILE ]]; then
+			if [[ $line == *"IPv6"* ]]; then
+				echo 4 > "$CHECK_IP_FILE"
+			elif [[ $line == *"IPv4"* ]]; then
+				echo 6 > "$CHECK_IP_FILE"
 			fi
 		fi
 	done
 
 	wait
 	if ! $RUNNING; then
-		echo "Exiting"
-		rm -f /tmp/fuckbash
+		rm -f "$CHECK_IP_FILE"
 		exit 0
 	fi
 
-	# keep on trying after a disconnect
 	echo "Disconnected." >&2
 	sleep 3
 	echo "Reconnecting..." >&2
