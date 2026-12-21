@@ -195,7 +195,7 @@ def vnstatJson():
 				NET_OUT += int(vs["tx"])
 	return NET_IN, NET_OUT
 
-def liuliang():
+def data():
 	if g_vnstat_dumpdb:
 		return vnstatDumpdb()
 	else:
@@ -248,31 +248,31 @@ if __name__ == '__main__':
 		try:
 			log("ServerStatus Connecting...")
 			s = connect_server()
-			data = recv_data(s)
-			if data.find("Authentication required") > -1:
+			response = recv_data(s)
+			if response.find("Authentication required") > -1:
 				auth = USER + ':' + PASSWORD + '\n'
 				s.send(auth.encode())
-				data = recv_data(s)
-				if data.find("Authentication successful") < 0:
-					log(f"ServerStatus Auth Error: {data}")
+				response = recv_data(s)
+				if response.find("Authentication successful") < 0:
+					log(f"ServerStatus Auth Error: {response}")
 					raise socket.error
 			else:
-				log(f"ServerStatus Server Response Error: {data}")
+				log(f"ServerStatus Server Response Error: {response}")
 				raise socket.error
 
-			log(f"ServerStatus connected. {data}")
-			if data.find("IPv4") == -1 and data.find("IPv6") == -1:
-				data = recv_data(s)
-				log(f"ServerStatus Server Response: {data}")
+			log(f"ServerStatus connected. {response}")
+			if response.find("IPv4") == -1 and response.find("IPv6") == -1:
+				response = recv_data(s)
+				log(f"ServerStatus Server Response: {response}")
 
 			timer = 0
 			check_ip = 0
-			if data.find("IPv4") > -1:
+			if response.find("IPv4") > -1:
 				check_ip = 6
-			elif data.find("IPv6") > -1:
+			elif response.find("IPv6") > -1:
 				check_ip = 4
 			else:
-				log(f"ServerStatus check ip info error: {data}")
+				log(f"ServerStatus check ip info error: {response}")
 				raise socket.error
 
 			traffic = Traffic()
@@ -280,7 +280,7 @@ if __name__ == '__main__':
 			while True:
 				CPU = get_cpu()
 				NetRx, NetTx = traffic.get()
-				NET_IN, NET_OUT = liuliang()
+				NET_IN, NET_OUT = data()
 				Uptime = get_uptime()
 				Load = get_load()
 				MemoryTotal, MemoryUsed = get_memory()

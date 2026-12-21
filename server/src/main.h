@@ -2,6 +2,7 @@
 #define MAIN_H
 
 #include <stdint.h>
+#include <atomic>
 #include <mutex>
 #include "server.h"
 #include "message.h"
@@ -76,7 +77,7 @@ class CMain
 		CConfig *pConfig;
 		MessageBot *pMsgBot;
 		std::recursive_mutex *pClientsMutex;
-		volatile short m_ReloadRequired;
+		std::atomic<short> m_ReloadRequired;
 	} m_JSONUpdateThreadData;
 
 	static void JSONUpdateThread(void *pUser);

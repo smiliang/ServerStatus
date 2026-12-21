@@ -1,0 +1,159 @@
+"""End-to-end smoke test for sergate.
+
+Build first, then run:
+    SERGATE_BIN=$PWD/build/sergate python3 -m unittest discover -s tests -v
+"""
+import json
+import os
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BINARY = Path(os.environ.get("SERGATE_BIN", REPO_ROOT / "build" / "sergate"))
+CONFIG = """{"servers": [
+    {"username": "s01", "name": "Test", "type": "VPS", "host": "h1", "location": "X", "password": "pw-one"},
+    {"disabled": true, "username": "hidden", "name": "Hidden", "type": "T", "host": "h", "location": "L", "password": "pw-hidden"}
+]}
+"""
+UPDATE = json.dumps({
+    "uptime": 3661, "load": 0.5, "memory_total": 1000, "memory_used": 500,
+    "swap_total": 0, "swap_used": 0, "hdd_total": 10, "hdd_used": 5,
+    "cpu": 42, "network_rx": 1000, "network_tx": 2000,
+    "network_in": 3000, "network_out": 4000, "traffic_rst_day": 1,
+})
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class SmokeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not BINARY.is_file():
+            raise unittest.SkipTest(f"sergate binary not found at {BINARY}; build it first")
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name)
+        cls.web_dir = cls.root / "status"
+        (cls.web_dir / "json").mkdir(parents=True)
+        cls.config_path = cls.root / "config.json"
+        cls.config_path.write_text(CONFIG)
+        cls.port = free_port()
+        cls.log = open(cls.root / "server.log", "w")
+        cls.server = subprocess.Popen(
+            [str(BINARY), "-c", str(cls.config_path), "-d", str(cls.web_dir),
+             "-p", str(cls.port), "-v"],
+            stdout=cls.log, stderr=subprocess.STDOUT, text=True)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if cls.server.poll() is not None:
+                break
+            try:
+                cls.connect().close()
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise AssertionError(f"sergate did not start; see {cls.root / 'server.log'}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.terminate()
+        try:
+            cls.server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            cls.server.kill()
+            cls.server.wait(timeout=5)
+        cls.log.close()
+        cls._tmp.cleanup()
+
+    @classmethod
+    def connect(cls):
+        sock = socket.create_connection(("127.0.0.1", cls.port), timeout=5)
+        sock.settimeout(5)
+        banner = cls._recv_until(sock, b"Authentication required")
+        assert b"Authentication required" in banner, banner
+        return sock
+
+    @staticmethod
+    def _recv_until(sock, needle, timeout=5):
+        data = b""
+        deadline = time.time() + timeout
+        while needle not in data and time.time() < deadline:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            data += chunk
+        return data
+
+    def auth(self, sock, user, password):
+        sock.sendall(f"{user}:{password}\n".encode())
+        return self._recv_until(sock, b"Authentication successful")
+
+    def test_update_writes_stats(self):
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
+            self._recv_until(sock, b"IPv4")
+            sock.sendall(f"update {UPDATE}\n".encode())
+            stats_path = self.web_dir / "json" / "stats.json"
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    data = json.loads(stats_path.read_text())
+                    if data["servers"] and data["servers"][0].get("cpu") == 42:
+                        self.assertEqual(data["servers"][0]["uptime"], "01:01:01")
+                        self.assertEqual(data["servers"][0]["memory_total"], 1000)
+                        return
+                except (OSError, ValueError, KeyError, IndexError):
+                    pass
+                time.sleep(0.1)
+            self.fail("stats.json did not contain the update")
+        finally:
+            sock.close()
+
+    def test_disabled_user_is_rejected(self):
+        sock = self.connect()
+        try:
+            reply = self.auth(sock, "hidden", "pw-hidden")
+            self.assertNotIn(b"Authentication successful", reply)
+            self.assertIn(b"Wrong username and/or password", reply)
+        finally:
+            sock.close()
+
+    def test_wrong_password_then_good_password(self):
+        sock = self.connect()
+        try:
+            self.assertNotIn(b"Authentication successful", self.auth(sock, "s01", "wrong"))
+        finally:
+            sock.close()
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
+        finally:
+            sock.close()
+
+    def test_bad_reload_keeps_server_running(self):
+        self.config_path.write_text("{ not valid json")
+        os.kill(self.server.pid, signal.SIGHUP)
+        time.sleep(1.5)
+        self.assertIsNone(self.server.poll(), "sergate exited after a bad reload")
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
+        finally:
+            sock.close()
+        self.config_path.write_text(CONFIG)
+        os.kill(self.server.pid, signal.SIGHUP)
+        time.sleep(1.5)
+        self.assertIsNone(self.server.poll(), "sergate exited after a good reload")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1243,11 +1243,16 @@ int net_tcp_connect_non_blocking(NETSOCKET sock, NETADDR bindaddr)
 int net_tcp_send(NETSOCKET sock, const void *data, int size)
 {
 	int bytes = -1;
+	#if defined(MSG_NOSIGNAL)
+	int flags = MSG_NOSIGNAL;
+	#else
+	int flags = 0;
+	#endif
 
 	if(sock.ipv4sock >= 0)
-		bytes = send((int)sock.ipv4sock, (const char*)data, size, 0);
+		bytes = send((int)sock.ipv4sock, (const char*)data, size, flags);
 	if(sock.ipv6sock >= 0)
-		bytes = send((int)sock.ipv6sock, (const char*)data, size, 0);
+		bytes = send((int)sock.ipv6sock, (const char*)data, size, flags);
 
 	return bytes;
 }

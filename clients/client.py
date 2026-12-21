@@ -10,73 +10,94 @@ SSLENABLED = 0
 SSLCERTPATH = "ssl cert file path"
 TRAFFIC_RST_DAY = 1
 
-import socket
-import time
-import string
-import math
-import re
-import os
-import json
-import subprocess
-import collections
-import ssl
-from datetime import date
 import calendar
-import syslog
+import collections
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import time
+from datetime import date
+
+try:
+	import syslog
+	_LOG_ERR = syslog.LOG_ERR
+	_LOG_WARNING = syslog.LOG_WARNING
+
+	def log(msg, level=_LOG_ERR):
+		syslog.syslog(level, msg)
+except ImportError:
+	_LOG_ERR = 3
+	_LOG_WARNING = 4
+
+	def log(msg, level=_LOG_ERR):
+		print(msg, flush=True)
+
 
 g_vnstat_dumpdb = True
 g_default_NIC = "eth0"
 
 def get_uptime():
-	f = open('/proc/uptime', 'r')
-	uptime = f.readline()
-	f.close()
-	uptime = uptime.split('.', 2)
-	time = int(uptime[0])
-	return int(time)
+	try:
+		with open('/proc/uptime', 'r') as f:
+			return int(f.readline().split('.')[0])
+	except (OSError, ValueError, IndexError):
+		return 0
 
 def get_memory():
 	re_parser = re.compile(r'^(?P<key>\S*):\s*(?P<value>\d*)\s*kB')
 	result = dict()
-	for line in open('/proc/meminfo'):
-		match = re_parser.match(line)
-		if not match:
-			continue;
-		key, value = match.groups(['key', 'value'])
-		result[key] = int(value)
-
-	MemTotal = float(result['MemTotal'])
-	MemFree = float(result['MemFree'])
-	Cached = float(result['Cached'])
-	MemUsed = MemTotal - (Cached + MemFree)
-	SwapTotal = float(result['SwapTotal'])
-	SwapFree = float(result['SwapFree'])
-	return int(MemTotal), int(MemUsed), int(SwapTotal), int(SwapFree)
+	try:
+		with open('/proc/meminfo') as f:
+			for line in f:
+				match = re_parser.match(line)
+				if match:
+					key, value = match.groups(['key', 'value'])
+					result[key] = int(value)
+	except OSError:
+		return 0, 0, 0, 0
+	try:
+		MemTotal = float(result['MemTotal'])
+		MemUsed = MemTotal - (float(result.get('Cached', 0)) + float(result.get('MemFree', 0)))
+		return int(MemTotal), int(MemUsed), int(result.get('SwapTotal', 0)), int(result.get('SwapFree', 0))
+	except KeyError:
+		return 0, 0, 0, 0
 
 def get_hdd():
-	p = subprocess.check_output(['df', '-Tlm', '--total', '-t', 'ext4', '-t', 'ext3', '-t', 'ext2', '-t', 'reiserfs', '-t', 'jfs', '-t', 'ntfs', '-t', 'fat32', '-t', 'btrfs', '-t', 'fuseblk', '-t', 'zfs', '-t', 'simfs', '-t', 'xfs']).decode("Utf-8")
-	total = p.splitlines()[-1]
-	used = total.split()[3]
-	size = total.split()[2]
-	return int(size), int(used)
+	try:
+		result = subprocess.run(['df', '-Tlm', '--total', '-t', 'ext4', '-t', 'ext3', '-t', 'ext2', '-t', 'reiserfs', '-t', 'jfs', '-t', 'ntfs', '-t', 'fat32', '-t', 'btrfs', '-t', 'fuseblk', '-t', 'zfs', '-t', 'simfs', '-t', 'xfs'], capture_output=True, text=True, timeout=10)
+	except (OSError, subprocess.SubprocessError):
+		return 0, 0
+	if result.returncode != 0 or not result.stdout.strip():
+		return 0, 0
+	try:
+		fields = result.stdout.splitlines()[-1].split()
+		return int(fields[2]), int(fields[3])
+	except (IndexError, ValueError):
+		return 0, 0
 
 def get_load():
-	return os.getloadavg()[0]
+	try:
+		return os.getloadavg()[0]
+	except OSError:
+		return -1.0
 
 def get_time():
-	stat_file = open("/proc/stat", "r")
-	time_list = stat_file.readline().split(' ')[2:6]
-	stat_file.close()
-	for i in range(len(time_list))  :
-		time_list[i] = int(time_list[i])
-	return time_list
+	try:
+		with open("/proc/stat", "r") as stat_file:
+			return [int(v) for v in stat_file.readline().split(' ')[2:6]]
+	except (OSError, ValueError, IndexError):
+		return [0, 0, 0, 0]
 
 def delta_time():
 	x = get_time()
 	time.sleep(INTERVAL)
 	y = get_time()
 	for i in range(len(x)):
-		y[i]-=x[i]
+		y[i] -= x[i]
 	return y
 
 def get_cpu():
@@ -84,7 +105,7 @@ def get_cpu():
 	st = sum(t)
 	if st == 0:
 		st = 1
-	result = 100-(t[len(t)-1]*100.00/st)
+	result = 100 - (t[len(t) - 1] * 100.00 / st)
 	return round(result, 0)
 
 class Traffic:
@@ -93,173 +114,215 @@ class Traffic:
 		self.tx = collections.deque(maxlen=10)
 
 	def get(self):
-		f = open('/proc/net/dev', 'r')
-		net_dev = f.readlines()
-		f.close()
-		avgrx = 0; avgtx = 0
-
+		try:
+			with open('/proc/net/dev', 'r') as f:
+				net_dev = f.readlines()
+		except OSError:
+			return 0, 0
+		avgrx = 0
+		avgtx = 0
 		for dev in net_dev[2:]:
-			dev = dev.split(':')
-			if dev[0].strip() == "lo" or dev[0].find("tun") > -1 or dev[0].find("veth") > -1 or dev[0].find("docker") > -1 or dev[0].find("br-") > -1:
+			try:
+				name, rest = dev.split(':', 1)
+				if name.strip() == "lo" or name.find("tun") > -1 or name.find("veth") > -1 or name.find("docker") > -1 or name.find("br-") > -1:
+					continue
+				fields = rest.split()
+				avgrx += int(fields[0])
+				avgtx += int(fields[8])
+			except (ValueError, IndexError):
 				continue
-			dev = dev[1].split()
-			avgrx += int(dev[0])
-			avgtx += int(dev[8])
-
 		self.rx.append(avgrx)
 		self.tx.append(avgtx)
-		avgrx = 0; avgtx = 0
-
+		avgrx = 0
+		avgtx = 0
 		l = len(self.rx)
 		for x in range(l - 1):
-			avgrx += self.rx[x+1] - self.rx[x]
-			avgtx += self.tx[x+1] - self.tx[x]
-
-		avgrx = int(avgrx / l / INTERVAL)
-		avgtx = int(avgtx / l / INTERVAL)
-
-		return avgrx, avgtx
+			avgrx += self.rx[x + 1] - self.rx[x]
+			avgtx += self.tx[x + 1] - self.tx[x]
+		if l == 0 or INTERVAL == 0:
+			return 0, 0
+		return int(avgrx / l / INTERVAL), int(avgtx / l / INTERVAL)
 
 def testVnstatDumpDb():
-	vnstat=os.popen('vnstat --dumpdb').readlines()
-	for line in vnstat:
-		if "Unknown parameter" in line:
-			global g_vnstat_dumpdb
-			g_vnstat_dumpdb = False
-			global g_default_NIC
-			g_default_NIC = os.popen('ip -o -4 route show to default | head -1 | rg -o "dev ([[:alnum:]]+)" -r \'$1\'').read().strip()
+	global g_vnstat_dumpdb
+	global g_default_NIC
+	if shutil.which("vnstat") is None:
+		g_vnstat_dumpdb = False
+		g_default_NIC = ""
+		return
+	try:
+		result = subprocess.run(["vnstat", "--dumpdb"], capture_output=True, text=True, timeout=10)
+	except (OSError, subprocess.SubprocessError):
+		g_vnstat_dumpdb = False
+		g_default_NIC = ""
+		return
+	if "Unknown parameter" in result.stdout:
+		g_vnstat_dumpdb = False
+		try:
+			result = subprocess.run(["ip", "-o", "-4", "route", "show", "to", "default"], capture_output=True, text=True, timeout=10)
+			match = re.search(r"\bdev\s+(\S+)", result.stdout)
+			if match:
+				g_default_NIC = match.group(1)
+		except (OSError, subprocess.SubprocessError):
+			pass
 
 def vnstatDumpdb():
 	NET_IN = 0
 	NET_OUT = 0
-	vnstat=os.popen('vnstat --dumpdb').readlines()
-	for line in vnstat:
+	try:
+		result = subprocess.run(["vnstat", "--dumpdb"], capture_output=True, text=True, timeout=10)
+	except (OSError, subprocess.SubprocessError):
+		return NET_IN, NET_OUT
+	for line in result.stdout.splitlines():
 		if line[0:4] == "m;0;":
-			mdata=line.split(";")
-			NET_IN=int(mdata[3])*1024*1024
-			NET_OUT=int(mdata[4])*1024*1024
+			try:
+				mdata = line.split(";")
+				NET_IN = int(mdata[3]) * 1024 * 1024
+				NET_OUT = int(mdata[4]) * 1024 * 1024
+			except (IndexError, ValueError):
+				pass
 			break
 	return NET_IN, NET_OUT
 
 def vnstatJson():
 	NET_IN = 0
 	NET_OUT = 0
-	vnstat=os.popen('vnstat --json|jq \'.interfaces[] | select(.name=="' + g_default_NIC + '")| .traffic.day\'').read()
-	vss=json.loads(vnstat)
+	if not g_default_NIC:
+		return NET_IN, NET_OUT
+	try:
+		result = subprocess.run(["vnstat", "--json"], capture_output=True, text=True, timeout=10)
+	except (OSError, subprocess.SubprocessError):
+		return NET_IN, NET_OUT
+	if result.returncode != 0:
+		return NET_IN, NET_OUT
+	try:
+		data = json.loads(result.stdout)
+		for iface in data.get("interfaces", []):
+			if iface.get("name") != g_default_NIC:
+				continue
+			vss = iface.get("traffic", {}).get("day", [])
+			break
+		else:
+			return NET_IN, NET_OUT
+	except (ValueError, AttributeError):
+		return NET_IN, NET_OUT
 	today = date.today().day
 	tomonth = date.today().month
 	tomonth_last_day = calendar.monthrange(date.today().year, tomonth)[1]
-	#If the traffic reset day is beyond the month range, it should be the last day of the month.
 	tomonth_rst_day = TRAFFIC_RST_DAY if TRAFFIC_RST_DAY <= tomonth_last_day else tomonth_last_day
-	lamonth = tomonth -1 if tomonth -1 > 0 else 12
-	#If previous month is 12, the year of previous month should be datetime.year - 1.
-	lamyear = date.today().year if tomonth -1 > 0 else date.today().year -1
+	lamonth = tomonth - 1 if tomonth - 1 > 0 else 12
+	lamyear = date.today().year if tomonth - 1 > 0 else date.today().year - 1
 	lamonth_last_day = calendar.monthrange(lamyear, lamonth)[1]
 	lamonth_rst_day = TRAFFIC_RST_DAY if TRAFFIC_RST_DAY <= lamonth_last_day else lamonth_last_day
 	for vs in vss:
-		if 'date' in vs and 'month' in vs['date'] and 'day' in vs['date']:
-			month = int(vs['date']['month'])
-			day = int(vs['date']['day']) 
-			#If today is less than the reset day of this month, all the traffic in this month should be calculated;
-			#last month traffic should be calculated if the day is more than or equal to the reset day of last month.
+		try:
+			if "date" not in vs or "month" not in vs["date"] or "day" not in vs["date"]:
+				continue
+			month = int(vs["date"]["month"])
+			day = int(vs["date"]["day"])
 			if today < tomonth_rst_day and (month == tomonth or (lamonth == month and day >= lamonth_rst_day)):
-				NET_IN += int(vs['rx'])
-				NET_OUT += int(vs['tx'])
-			#If today is more than or equal to the reset day of this month, traffic in this month should be calculted
-			#only if the day is more than or euqal to the reset day of this month.
+				NET_IN += int(vs["rx"])
+				NET_OUT += int(vs["tx"])
 			elif today >= tomonth_rst_day and month == tomonth and day >= tomonth_rst_day:
-				NET_IN += int(vs['rx'])
-				NET_OUT += int(vs['tx'])
+				NET_IN += int(vs["rx"])
+				NET_OUT += int(vs["tx"])
+		except (ValueError, TypeError):
+			continue
 	return NET_IN, NET_OUT
 
-def liuliang():
+def data():
 	if g_vnstat_dumpdb:
 		return vnstatDumpdb()
 	else:
 		return vnstatJson()
 
 def get_network(ip_version):
-	if(ip_version == 4):
+	if ip_version == 4:
 		HOST = "ipv4.google.com"
-	elif(ip_version == 6):
+	elif ip_version == 6:
 		HOST = "ipv6.google.com"
+	else:
+		return False
 	try:
 		socket.create_connection((HOST, 80), 2).close()
 		return True
 	except Exception as e:
 		try:
-			syslog.syslog(syslog.LOG_WARNING, f"ServerStatus Network test 80 exception {e}")
+			log(f"ServerStatus Network test 80 exception {e}", _LOG_WARNING)
 			socket.create_connection((HOST, 443), 2).close()
 			return True
 		except Exception as e1:
-			syslog.syslog(syslog.LOG_WARNING, f"ServerStatus Network test 443 exception {e1}")
+			log(f"ServerStatus Network test 443 exception {e1}", _LOG_WARNING)
 	return False
+
+def connect_server():
+	for family, socktype, proto, canonname, sockaddr in socket.getaddrinfo(SERVER, PORT, socket.AF_UNSPEC, socket.SOCK_STREAM):
+		sock = socket.socket(family, socktype, proto)
+		try:
+			if SSLENABLED:
+				context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+				context.verify_mode = ssl.CERT_REQUIRED
+				context.check_hostname = True
+				if SSLCERTPATH:
+					context.load_verify_locations(cafile=SSLCERTPATH)
+				sock = context.wrap_socket(sock, server_hostname=SERVER)
+			sock.connect(sockaddr)
+			return sock
+		except OSError:
+			sock.close()
+	raise OSError(f"Could not connect to {SERVER}:{PORT}")
+
+def recv_data(s):
+	return s.recv(1024).decode("utf-8", "replace").replace(chr(0), "")
 
 if __name__ == '__main__':
 	socket.setdefaulttimeout(30)
 	testVnstatDumpDb()
-	while 1:
+	while True:
+		s = None
 		try:
-			syslog.syslog("ServerStatus Connecting...")
-			if SSLENABLED:
-				st = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-				contextInstance = ssl.SSLContext(protocol=ssl.PROTOCOL_TLS_CLIENT)
-				contextInstance.verify_mode = ssl.CERT_REQUIRED
-				contextInstance.check_hostname = False
-				contextInstance.load_verify_locations(cafile=SSLCERTPATH)
-				s = contextInstance.wrap_socket(st)
-				#s = ssl.wrap_socket(st, cert_reqs=ssl.CERT_REQUIRED, ca_certs=SSLCERTPATH)
-			else:
-				s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-			s.connect((SERVER, PORT))
-			data = s.recv(1024).decode()
-			data = data.replace(chr(0), "")
-			if data.find("Authentication required") > -1:
+			log("ServerStatus Connecting...")
+			s = connect_server()
+			response = recv_data(s)
+			if response.find("Authentication required") > -1:
 				auth = USER + ':' + PASSWORD + '\n'
 				s.send(auth.encode())
-				data = s.recv(1024).decode()
-				data = data.replace(chr(0), "")
-				if data.find("Authentication successful") < 0:
-					syslog.syslog(syslog.LOG_ERR, f"ServerStatus Auth Error: {data}")
+				response = recv_data(s)
+				if response.find("Authentication successful") < 0:
+					log(f"ServerStatus Auth Error: {response}", _LOG_ERR)
 					raise socket.error
 			else:
-				syslog.syslog(syslog.LOG_ERR, f"ServerStatus Server Response Error: {data}")
+				log(f"ServerStatus Server Response Error: {response}", _LOG_ERR)
 				raise socket.error
-
-			syslog.syslog(f"ServerStatus connected. {data}")
-			if data.find("IPv4") == -1 and data.find("IPv6") == -1:
-				data = s.recv(1024).decode()
-				data = data.replace(chr(0), "")
-				syslog.syslog(f"ServerStatus Server Response: {data}")
-
+			log(f"ServerStatus connected. {response}")
+			if response.find("IPv4") == -1 and response.find("IPv6") == -1:
+				response = recv_data(s)
+				log(f"ServerStatus Server Response: {response}")
 			timer = 0
 			check_ip = 0
-			if data.find("IPv4") > -1:
+			if response.find("IPv4") > -1:
 				check_ip = 6
-			elif data.find("IPv6") > -1:
+			elif response.find("IPv6") > -1:
 				check_ip = 4
 			else:
-				syslog.syslog(syslog.LOG_ERR, f"ServerStatus check ip info error: {data}")
+				log(f"ServerStatus check ip info error: {response}", _LOG_ERR)
 				raise socket.error
-
 			traffic = Traffic()
 			traffic.get()
-			while 1:
+			while True:
 				CPU = get_cpu()
 				NetRx, NetTx = traffic.get()
-				NET_IN, NET_OUT = liuliang()
+				NET_IN, NET_OUT = data()
 				Uptime = get_uptime()
 				Load = get_load()
 				MemoryTotal, MemoryUsed, SwapTotal, SwapFree = get_memory()
 				HDDTotal, HDDUsed = get_hdd()
-
 				array = {}
 				if not timer:
 					array['online' + str(check_ip)] = get_network(check_ip)
 					timer = 120
 				else:
-					timer -= 1*INTERVAL
-
+					timer -= 1 * INTERVAL
 				array['uptime'] = Uptime
 				array['load'] = Load
 				array['memory_total'] = MemoryTotal
@@ -274,17 +337,17 @@ if __name__ == '__main__':
 				array['network_in'] = NET_IN
 				array['network_out'] = NET_OUT
 				array['traffic_rst_day'] = TRAFFIC_RST_DAY
-
 				updateContent = "update " + json.dumps(array) + "\n"
 				s.send(updateContent.encode())
 		except KeyboardInterrupt:
 			raise
 		except socket.error:
-			syslog.syslog(syslog.LOG_ERR, f"ServerStatus Disconnected...{socket.error}")
-			# keep on trying after a disconnect
-			s.close()
+			log("ServerStatus Disconnected...", _LOG_ERR)
+			if s is not None:
+				s.close()
 			time.sleep(3)
 		except Exception as e:
-			syslog.syslog(syslog.LOG_ERR, f"ServerStatus Caught Exception: {e}")
-			s.close()
+			log(f"ServerStatus Caught Exception: {e}", _LOG_ERR)
+			if s is not None:
+				s.close()
 			time.sleep(3)

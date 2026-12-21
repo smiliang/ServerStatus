@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libssl-dev libboost-system-dev libcurl4-openssl-dev
+      - name: Build sergate
+        run: |
+          cmake -S server -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build -j2
+      - name: Check Python and shell syntax
+        run: |
+          python3 -m py_compile clients/client.py clients/client-psutil.py
+          bash -n clients/client.sh other/client-setup.sh other/sergate.initd
+      - name: Run smoke test
+        run: SERGATE_BIN=$PWD/build/sergate python3 -m unittest discover -s tests -v

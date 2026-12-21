@@ -1,6 +1,7 @@
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 #include <time.h>
+#include <atomic>
 #include <detect.h>
 #include <system.h>
 #include <argparse.h>
@@ -16,8 +17,8 @@
 	#define PRId64 "I64d"
 #endif
 
-static volatile int gs_Running = 1;
-static volatile int gs_ReloadConfig = 0;
+static std::atomic<int> gs_Running(1);
+static std::atomic<int> gs_ReloadConfig(0);
 
 static void ExitFunc(int Signal)
 {
@@ -404,7 +405,6 @@ void CMain::JSONUpdateThread(void *pUser)
 		}
 		thread_sleep(1000);
 	}
-	fs_remove(pConfig->m_aJSONFile);
 	dbg_msg("main", "JSONUpdateThread");
 }
 
@@ -538,10 +538,11 @@ int CMain::Run()
 	{
 		if(gs_ReloadConfig)
 		{
-			if(ReadConfig())
-				return 1;
-			m_Server.NetBan()->UnbanAll();
 			gs_ReloadConfig = 0;
+			if(ReadConfig())
+				dbg_msg("main", "Reload failed, keeping previous configuration.");
+			else
+				m_Server.NetBan()->UnbanAll();
 		}
 
 		m_Server.Update();
@@ -569,6 +570,7 @@ int main(int argc, const char *argv[])
 		signal(SIGTERM, ExitFunc);
 		signal(SIGQUIT, ExitFunc);
 		signal(SIGHUP, ReloadFunc);
+		signal(SIGPIPE, SIG_IGN);
 	#endif
 
 	char aUsage[128];

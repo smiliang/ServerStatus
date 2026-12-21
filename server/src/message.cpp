@@ -1,14 +1,23 @@
 #include "message.h"
 #include "system.h"
+#include <cstdlib>
 #include <cstring>
 #include <cstdio>
 #include <inttypes.h>
-
-const char* c_botToken = "PLACE YOUR TOKEN HERE";
-const char* c_chatPasswd = "PLACE YOUR PASSWD HERE";
+#include <string>
 
 const int offlineMsgDelay = 120;
 const int msgInterval = 300;
+
+static bool SecureEqual(const std::string &a, const std::string &b)
+{
+	if(a.size() != b.size())
+		return false;
+	unsigned char Diff = 0;
+	for(size_t i = 0; i < a.size(); ++i)
+		Diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+	return Diff == 0;
+}
 
 ClientObserver::ClientObserver()
 {
@@ -278,37 +287,44 @@ void MessageBot::startBot()
 {
     readChatId();
     
-    m_bot = new TgBot::Bot(c_botToken);
-    m_bot->getEvents().onCommand("start", [&](TgBot::Message::Ptr message) {
-        m_bot->getApi().sendMessage(message->chat->id, "Hi!");
-    });
-    m_bot->getEvents().onAnyMessage([&](TgBot::Message::Ptr message) {
-        if (StringTools::startsWith(message->text, "/start")) {
-            return;
-        }
-        if (StringTools::startsWith(message->text, "passwd")) {
-            if (StringTools::endsWith(message->text, c_chatPasswd)) {
-                if (setChatId(message->chat->id))
-                {
-                    m_bot->getApi().sendMessage(message->chat->id, "Connection succeeded.");
-                }
-                else {
-                    m_bot->getApi().sendMessage(message->chat->id, "Temporary connection.");
+    const char *pBotToken = getenv("SERVERSTATUS_BOT_TOKEN");
+    const char *pChatPasswd = getenv("SERVERSTATUS_CHAT_PASSWD");
+    if(!pBotToken || !*pBotToken || !pChatPasswd || !*pChatPasswd)
+    {
+        dbg_msg("Bot", "Telegram disabled: set SERVERSTATUS_BOT_TOKEN and SERVERSTATUS_CHAT_PASSWD.");
+        return;
+    }
+    const std::string ChatPasswd(pChatPasswd);
+
+    try {
+        m_bot = new TgBot::Bot(pBotToken);
+        m_bot->getEvents().onCommand("start", [&](TgBot::Message::Ptr message) {
+            m_bot->getApi().sendMessage(message->chat->id, "Hi!");
+        });
+        m_bot->getEvents().onAnyMessage([&](TgBot::Message::Ptr message) {
+            if (StringTools::startsWith(message->text, "/start")) {
+                return;
+            }
+            if (message->text.rfind("passwd ", 0) == 0) {
+                if (SecureEqual(message->text.substr(7), ChatPasswd)) {
+                    if (setChatId(message->chat->id))
+                    {
+                        m_bot->getApi().sendMessage(message->chat->id, "Connection succeeded.");
+                    }
+                    else {
+                        m_bot->getApi().sendMessage(message->chat->id, "Temporary connection.");
+                    }
                 }
                 return;
             }
-        }
-        int64_t ChatId = m_chatId.load();
-        if (ChatId > 0 && message->chat->id == ChatId) {
-            m_bot->getApi().sendMessage(ChatId, "The Connection is alive.");
-        } else {
-            m_bot->getApi().sendMessage(message->chat->id, "The bot is alive.");
-        }
-    });
-    
-    try {
+            int64_t ChatId = m_chatId.load();
+            if (ChatId > 0 && message->chat->id == ChatId) {
+                m_bot->getApi().sendMessage(ChatId, "The Connection is alive.");
+            }
+        });
+
         dbg_msg("Bot username: %s\n", m_bot->getApi().getMe()->username.c_str());
-        TgBot::TgLongPoll longPoll(*m_bot);
+        TgBot::TgLongPoll longPoll(*m_bot, 100, 2);
         while (!m_Stop.load()) {
             dbg_msg("Bot", "Long poll started \n");
             longPoll.start();

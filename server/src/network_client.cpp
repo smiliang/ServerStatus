@@ -154,10 +154,12 @@ int CNetworkClient::Send(const char *pLine)
 	char aBuf[1024];
 	str_copy(aBuf, pLine, (int)(sizeof(aBuf))-2);
 	int Length = str_length(aBuf);
-	aBuf[Length] = m_aLineEnding[0];
-	aBuf[Length+1] = m_aLineEnding[1];
-	aBuf[Length+2] = m_aLineEnding[2];
-	Length += 3;
+	int EndLen = 0;
+	while(EndLen < (int)sizeof(m_aLineEnding) && m_aLineEnding[EndLen])
+		++EndLen;
+	for(int i = 0; i < EndLen; ++i)
+		aBuf[Length + i] = m_aLineEnding[i];
+	Length += EndLen;
 	const char *pData = aBuf;
 
 	while(1)

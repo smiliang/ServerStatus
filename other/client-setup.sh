@@ -157,7 +157,7 @@ elif [ "$CLIENT" == "python-psutil" ]; then
 		-e "0,/^PORT = .*$/s//PORT = ${PORT}/" \
 		-e "0,/^USER = .*$/s//USER = \"${USERNAME}\"/" \
 		-e "0,/^PASSWORD = .*$/s//PASSWORD = \"${PASSWORD}\"/" > "${CWD}/serverstatus-client-psutil.py"
-	chmod +x "${CWD}/serverstatus-client.py"
+	chmod +x "${CWD}/serverstatus-client-psutil.py"
 	CLIENT_BIN="${CWD}/serverstatus-client-psutil.py"
 	echo
 	echo "Python-psutil client copied to ${CWD}/serverstatus-client-psutil.py"
