@@ -1,8 +1,13 @@
-cmake_minimum_required(VERSION 2.8.4)
-project(sergate)
+cmake_minimum_required(VERSION 3.15)
+project(sergate C CXX)
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11 -Wall -O2")
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT MSVC)
+    add_compile_options(-Wall -O2)
+endif()
+
 set(Boost_USE_MULTITHREADED ON)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 
@@ -10,12 +15,6 @@ find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Boost COMPONENTS system REQUIRED)
 find_package(CURL)
-include_directories(/usr/local/include include ${OPENSSL_INCLUDE_DIR} ${Boost_INCLUDE_DIR})
-
-if (CURL_FOUND)
-    include_directories(${CURL_INCLUDE_DIRS})
-    add_definitions(-DHAVE_CURL)
-endif()
 
 set(SRC_LIST
     src/main.cpp
@@ -31,4 +30,18 @@ set(SRC_LIST
 add_subdirectory(tgbot-cpp)
 add_executable(sergate ${SRC_LIST})
 
-target_link_libraries(sergate TgBot ${CMAKE_THREAD_LIBS_INIT} ${OPENSSL_LIBRARIES} ${Boost_LIBRARIES} ${CURL_LIBRARIES} m)
+target_include_directories(sergate PRIVATE
+    include
+    ${OPENSSL_INCLUDE_DIR}
+    ${Boost_INCLUDE_DIR})
+
+if (CURL_FOUND)
+    target_include_directories(sergate PRIVATE ${CURL_INCLUDE_DIRS})
+    target_compile_definitions(sergate PRIVATE HAVE_CURL)
+endif()
+
+target_link_libraries(sergate TgBot ${CMAKE_THREAD_LIBS_INIT} ${OPENSSL_LIBRARIES} ${Boost_LIBRARIES} ${CURL_LIBRARIES})
+
+if (UNIX)
+    target_link_libraries(sergate m)
+endif()

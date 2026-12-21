@@ -131,11 +131,8 @@ int CNetworkClient::Recv(char *pLine, int MaxLength)
 			// extract message and update buffer
 			if(MaxLength-1 < EndOffset-StartOffset)
 			{
-				if(StartOffset > 0)
-				{
-					mem_move(m_aBuffer, m_aBuffer+StartOffset, m_BufferOffset-StartOffset);
-					m_BufferOffset -= StartOffset;
-				}
+				m_State = NET_CONNSTATE_ERROR;
+				str_copy(m_aErrorString, "message too long", sizeof(m_aErrorString));
 				return 0;
 			}
 			mem_copy(pLine, m_aBuffer+StartOffset, EndOffset-StartOffset);

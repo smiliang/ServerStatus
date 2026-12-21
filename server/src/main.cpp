@@ -523,7 +523,7 @@ int CMain::Run()
 	if(ReadConfig())
 		return 1;
 
-    void *BotThread = thread_create(StartBotThread, &m_msgBot);
+    void *BotThread = thread_create_ex(StartBotThread, &m_msgBot);
 
 	// Start JSON Update Thread
 	m_JSONUpdateThreadData.m_ReloadRequired = 2;
@@ -531,7 +531,7 @@ int CMain::Run()
 	m_JSONUpdateThreadData.pConfig = &m_Config;
 	m_JSONUpdateThreadData.pMsgBot = &m_msgBot;
 	m_JSONUpdateThreadData.pClientsMutex = &m_ClientsMutex;
-	void *LoadThread = thread_create(JSONUpdateThread, &m_JSONUpdateThreadData);
+	void *LoadThread = thread_create_ex(JSONUpdateThread, &m_JSONUpdateThreadData);
 	//thread_detach(LoadThread);
     
 	while(gs_Running)

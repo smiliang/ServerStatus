@@ -360,7 +360,7 @@ void thread_sleep(int milliseconds);
 		user - Pointer to pass to the thread.
 
 */
-void *thread_create(void (*threadfunc)(void *), void *user);
+void *thread_create_ex(void (*threadfunc)(void *), void *user);
 
 /*
 	Function: thread_wait
