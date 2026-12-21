@@ -127,7 +127,7 @@ class ClientPsutilTrafficTest(unittest.TestCase):
 
     def _get_with_counters(self, samples):
         from types import SimpleNamespace
-        counters = [{name: SimpleNamespace(bytes_recv=rx, bytes_sent=tx)} for rx, tx in samples]
+        counters = [{"eth0": SimpleNamespace(bytes_recv=rx, bytes_sent=tx)} for rx, tx in samples]
         with patch.object(self.client.psutil, "net_io_counters", side_effect=lambda pernic=True: counters.pop(0)):
             traffic = self.client.Traffic()
             traffic.get()
