@@ -30,7 +30,7 @@ Edit `server/config.json`. Each entry under `"servers"` needs `username`, `passw
 
 Prefer storing passwords hashed instead of in plaintext. Generate a hash with `python3 other/hash-password.py '<password>'` and use the `$sha256$<salt>$<digest>` output as the `"password"` value; clients keep sending the plaintext password and `sergate` verifies it. Plaintext values are still accepted for existing deployments. Failed logins are throttled per IP (60s ban after 3 failures in 5 minutes, escalating to 5 and 30 minutes), so a single typo never locks out a legitimate client.
 
-Send `SIGHUP` to reload the config; a malformed config is logged and the previous configuration is kept. The server caps at 32 clients and allows one connection per user and per IP address.
+Send `SIGHUP` to reload the config; a malformed config is logged and the previous configuration is kept. The server caps at 32 clients, allows one connection per user (multiple users may share an IP, e.g. behind NAT), and drops authed clients idle for more than 60 seconds — keep client `INTERVAL` below that.
 
 ### Telegram alerts (optional)
 

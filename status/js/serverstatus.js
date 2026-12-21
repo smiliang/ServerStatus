@@ -2,6 +2,7 @@
 var error = 0;
 var d = 0;
 var server_status = new Array();
+var polling = false;
 
 function timeSince(date) {
 	if(date == 0)
@@ -72,10 +73,16 @@ function bytesToSize(bytes, precision, si)
 }
 
 function uptime() {
+	if (polling)
+		return;
+	polling = true;
 	$.getJSON("json/stats.json", function(result) {
+		polling = false;
+		if (!result || !Array.isArray(result.servers))
+			return;
 		$("#loading-notice").remove();
 		if(result.reload)
-			setTimeout(function() { location.reload(true) }, 1000);
+			setTimeout(function() { location.reload() }, 1000);
 
 		for (var i = 0; i < result.servers.length; i++) {
 			var TableRow = $("#servers tr#r" + i);
@@ -277,6 +284,7 @@ function uptime() {
 		d = new Date(result.updated*1000);
 		error = 0;
 	}).fail(function(update_error) {
+		polling = false;
 		if (!error) {
 			$("#servers > tr.accordion-toggle").each(function(i) {
 				var TableRow = $("#servers tr#r" + i)[0];

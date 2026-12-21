@@ -211,7 +211,8 @@ int CMain::HandleMessage(int ClientNetID, char *pMessage)
 	if(!pClient)
 		return true;
 
-	if(str_comp_num(pMessage, "update", sizeof("update")-1) == 0)
+	if(str_comp_num(pMessage, "update", sizeof("update")-1) == 0
+		&& (pMessage[sizeof("update")-1] == 0 || pMessage[sizeof("update")-1] == ' ' || pMessage[sizeof("update")-1] == '\t'))
 	{
 		char *pData = str_skip_whitespaces(&pMessage[sizeof("update")-1]);
 
@@ -280,7 +281,8 @@ int CMain::HandleMessage(int ClientNetID, char *pMessage)
 			m_Server.Network()->Send(ClientNetID, "0");
 		return 0;
 	}
-	else if(str_comp_num(pMessage, "pong", sizeof("pong")-1) == 0)
+	else if(str_comp_num(pMessage, "pong", sizeof("pong")-1) == 0
+		&& (pMessage[sizeof("pong")-1] == 0 || pMessage[sizeof("pong")-1] == ' ' || pMessage[sizeof("pong")-1] == '\t'))
 	{
 		char *pData = str_skip_whitespaces(&pMessage[sizeof("pong")-1]);
 
@@ -306,16 +308,25 @@ void CMain::JSONUpdateThread(void *pUser)
 
 	while(gs_Running)
 	{
-		char aFileBuf[2048*NET_MAX_CLIENTS];
+		const int FileCapacity = NET_MAX_CLIENTS * 8192 + 1024;
+		const int MsgCapacity = NET_MAX_CLIENTS * 256 + 256;
+		char *aFileBuf = (char *)mem_alloc(FileCapacity, 1);
+		char *aMsgBuff = (char *)mem_alloc(MsgCapacity, 1);
+		if(!aFileBuf || !aMsgBuff)
+		{
+			mem_free(aFileBuf);
+			mem_free(aMsgBuff);
+			thread_sleep(1000);
+			continue;
+		}
 		char *pBuf = aFileBuf;
-		char aMsgBuff[128*NET_MAX_CLIENTS];
 		char *pMsgBuf = aMsgBuff;
 		int FileLength = 0;
 
 		{
 			std::lock_guard<std::recursive_mutex> Lock(*m_pJSONUpdateThreadData->pClientsMutex);
 
-			str_format(pBuf, sizeof(aFileBuf), "{\n\"servers\": [\n");
+			str_format(pBuf, FileCapacity, "{\n\"servers\": [\n");
 			pBuf += strlen(pBuf);
 
 			bool HasEntry = false;
@@ -323,6 +334,10 @@ void CMain::JSONUpdateThread(void *pUser)
 			{
 				if(!pClients[i].m_Active || pClients[i].m_Disabled)
 					continue;
+				// reserve room for one full entry plus the trailer so
+				// str_format never truncates into malformed JSON
+				if(FileCapacity - (pBuf - aFileBuf) < 8192)
+					break;
 
 				char aEscapedName[1024];
 				char aEscapedType[1024];
@@ -351,7 +366,7 @@ void CMain::JSONUpdateThread(void *pUser)
 					char aEscapedCustom[4096];
 					json_escape(aEscapedCustom, sizeof(aEscapedCustom), pClients[i].m_Stats.m_aCustom);
 
-					str_format(pBuf, sizeof(aFileBuf) - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": %s, \"online6\": %s, \"uptime\": \"%s\", \"load\": %.2f, \"network_rx\": %" PRId64 ", \"network_tx\": %" PRId64 ", \"network_in\": %" PRId64 ", \"network_out\": %" PRId64 ", \"traffic_rst_day\": %" PRId64 ", \"cpu\": %d, \"memory_total\": %" PRId64 ", \"memory_used\": %" PRId64 ", \"swap_total\": %" PRId64 ", \"swap_used\": %" PRId64 ", \"hdd_total\": %" PRId64 ", \"hdd_used\": %" PRId64 ", \"custom\": \"%s\" },\n",
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": %s, \"online6\": %s, \"uptime\": \"%s\", \"load\": %.2f, \"network_rx\": %" PRId64 ", \"network_tx\": %" PRId64 ", \"network_in\": %" PRId64 ", \"network_out\": %" PRId64 ", \"traffic_rst_day\": %" PRId64 ", \"cpu\": %d, \"memory_total\": %" PRId64 ", \"memory_used\": %" PRId64 ", \"swap_total\": %" PRId64 ", \"swap_used\": %" PRId64 ", \"hdd_total\": %" PRId64 ", \"hdd_used\": %" PRId64 ", \"custom\": \"%s\" },\n",
 						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation, pClients[i].m_Stats.m_Online4 ? "true" : "false", pClients[i].m_Stats.m_Online6 ? "true" : "false",	aUptime, pClients[i].m_Stats.m_Load, pClients[i].m_Stats.m_NetworkRx, pClients[i].m_Stats.m_NetworkTx, pClients[i].m_Stats.m_NetworkIn, pClients[i].m_Stats.m_NetworkOut, pClients[i].m_Stats.m_TrafficRstDay, (int)pClients[i].m_Stats.m_CPU, pClients[i].m_Stats.m_MemTotal, pClients[i].m_Stats.m_MemUsed, pClients[i].m_Stats.m_SwapTotal, pClients[i].m_Stats.m_SwapUsed, pClients[i].m_Stats.m_HDDTotal, pClients[i].m_Stats.m_HDDUsed, aEscapedCustom);
 					pBuf += strlen(pBuf);
 
@@ -361,7 +376,7 @@ void CMain::JSONUpdateThread(void *pUser)
 				}
 				else
 				{
-					str_format(pBuf, sizeof(aFileBuf) - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": false, \"online6\": false },\n",
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": false, \"online6\": false },\n",
 						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation);
 					pBuf += strlen(pBuf);
 				}
@@ -370,17 +385,20 @@ void CMain::JSONUpdateThread(void *pUser)
 				pClients[i].m_clientObserver.shouldSendMsg();
 				if (strlen(pClients[i].m_clientObserver.m_aMsg) > 0)
 				{
-					str_format(pMsgBuf, sizeof(aMsgBuff) - (pMsgBuf - aMsgBuff), "%s\n", pClients[i].m_clientObserver.m_aMsg);
-					pMsgBuf += strlen(pMsgBuf);
+					if(MsgCapacity - (pMsgBuf - aMsgBuff) > 1)
+					{
+						str_format(pMsgBuf, MsgCapacity - (pMsgBuf - aMsgBuff), "%s\n", pClients[i].m_clientObserver.m_aMsg);
+						pMsgBuf += strlen(pMsgBuf);
+					}
 					pClients[i].m_clientObserver.resetMsg();
 				}
 			}
 			char *pEnd = HasEntry ? pBuf - 2 : pBuf;
 			if(!m_pJSONUpdateThreadData->m_ReloadRequired)
-				str_format(pEnd, sizeof(aFileBuf) - (pEnd - aFileBuf), "\n],\n\"updated\": \"%lld\"\n}", (long long)time(0));
+				str_format(pEnd, FileCapacity - (pEnd - aFileBuf), "\n],\n\"updated\": \"%lld\"\n}", (long long)time(0));
 			else
 			{
-				str_format(pEnd, sizeof(aFileBuf) - (pEnd - aFileBuf), "\n],\n\"updated\": \"%lld\",\n\"reload\": true\n}", (long long)time(0));
+				str_format(pEnd, FileCapacity - (pEnd - aFileBuf), "\n],\n\"updated\": \"%lld\",\n\"reload\": true\n}", (long long)time(0));
 				m_pJSONUpdateThreadData->m_ReloadRequired--;
 			}
 			FileLength = (int)((pEnd + strlen(pEnd)) - aFileBuf);
@@ -392,6 +410,8 @@ void CMain::JSONUpdateThread(void *pUser)
 		if(!File)
 		{
 			dbg_msg("main", "Couldn't open %s", aJSONFileTmp);
+			mem_free(aFileBuf);
+			mem_free(aMsgBuff);
 			thread_sleep(1000);
 			continue;
 		}
@@ -403,6 +423,8 @@ void CMain::JSONUpdateThread(void *pUser)
 		if (pMsgBuf - aMsgBuff > 0) {
 			m_pJSONUpdateThreadData->pMsgBot->sendMessage(aMsgBuff);
 		}
+		mem_free(aFileBuf);
+		mem_free(aMsgBuff);
 		thread_sleep(1000);
 	}
 	dbg_msg("main", "JSONUpdateThread");
@@ -467,8 +489,23 @@ int CMain::ReadConfig()
 	{
 		for(unsigned i = 0; i < rStart.u.array.length; i++)
 		{
-			if(ID < 0 || ID >= NET_MAX_CLIENTS)
+			if(ID >= NET_MAX_CLIENTS)
+			{
+				dbg_msg("main", "Ignoring server #%u: maximum of %d clients reached.", i, NET_MAX_CLIENTS);
 				continue;
+			}
+			{
+				char aUsername[128];
+				json_copy_string(aUsername, sizeof(aUsername), rStart[i]["username"]);
+				for(int j = 0; j < ID; ++j)
+				{
+					if(str_comp(Client(j)->m_aUsername, aUsername) == 0)
+					{
+						dbg_msg("main", "Ignoring duplicate username \"%s\" (first entry wins).", aUsername);
+						goto NextEntry;
+					}
+				}
+			}
 
 			Client(ID)->m_Active = true;
 			Client(ID)->m_Disabled = rStart[i]["disabled"].type == json_boolean && rStart[i]["disabled"].u.boolean != 0;
@@ -495,6 +532,7 @@ int CMain::ReadConfig()
 			Client(ID)->m_clientObserver.setDisableAllMsg(rStart[i]["AllMsgDisabled"].type == json_boolean && rStart[i]["AllMsgDisabled"].u.boolean != 0);
             Client(ID)->m_clientObserver.resetMsg();
 			ID++;
+		NextEntry:;
 		}
 	}
 

@@ -57,19 +57,12 @@ int CNetwork::AcceptClient(NETSOCKET Socket, const NETADDR *pAddr)
 	char aError[256] = { 0 };
 	int FreeSlot = -1;
 
-	// look for free slot or multiple client
+	// look for a free slot; one connection per user is enforced in CServer,
+	// but multiple distinct users may share an IP (e.g. behind NAT)
 	for(int i = 0; i < NET_MAX_CLIENTS; i++)
 	{
 		if(FreeSlot == -1 && m_aSlots[i].m_Connection.State() == NET_CONNSTATE_OFFLINE)
 			FreeSlot = i;
-		if(m_aSlots[i].m_Connection.State() != NET_CONNSTATE_OFFLINE)
-		{
-			if(net_addr_comp(pAddr, m_aSlots[i].m_Connection.PeerAddress()) == 0)
-			{
-				str_copy(aError, "Only one client per IP allowed.", sizeof(aError));
-				break;
-			}
-		}
 	}
 
 	// accept client
@@ -96,7 +89,8 @@ int CNetwork::Update()
 	NETSOCKET Socket;
 	NETADDR Addr;
 
-	if(net_tcp_accept(m_Socket, &Socket, &Addr) > 0)
+	// drain all pending connections; the listening socket is non-blocking
+	while(net_tcp_accept(m_Socket, &Socket, &Addr) > 0)
 	{
 		// check if we should just drop the packet
 		char aBuf[128];

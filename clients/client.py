@@ -68,7 +68,7 @@ def get_memory():
 
 def get_hdd():
 	try:
-		result = subprocess.run(['df', '-Tlm', '--total', '-t', 'ext4', '-t', 'ext3', '-t', 'ext2', '-t', 'reiserfs', '-t', 'jfs', '-t', 'ntfs', '-t', 'fat32', '-t', 'btrfs', '-t', 'fuseblk', '-t', 'zfs', '-t', 'simfs', '-t', 'xfs'], capture_output=True, text=True, timeout=10)
+		result = subprocess.run(['df', '-Tlm', '--total', '-t', 'ext4', '-t', 'ext3', '-t', 'ext2', '-t', 'reiserfs', '-t', 'jfs', '-t', 'ntfs', '-t', 'fat32', '-t', 'exfat', '-t', 'btrfs', '-t', 'fuseblk', '-t', 'zfs', '-t', 'simfs', '-t', 'xfs'], capture_output=True, text=True, timeout=10)
 	except (OSError, subprocess.SubprocessError):
 		return 0, 0
 	if result.returncode != 0 or not result.stdout.strip():
@@ -105,7 +105,8 @@ def get_cpu():
 	st = sum(t)
 	if st == 0:
 		st = 1
-	result = 100 - (t[len(t) - 1] * 100.00 / st)
+	# get_time() returns [nice, system, idle, iowait]; idle is index 2
+	result = 100 - (t[2] * 100.00 / st)
 	return round(result, 0)
 
 class Traffic:
@@ -137,8 +138,9 @@ class Traffic:
 		avgtx = 0
 		l = len(self.rx)
 		for x in range(l - 1):
-			avgrx += self.rx[x + 1] - self.rx[x]
-			avgtx += self.tx[x + 1] - self.tx[x]
+			# counters can reset (restart/reboot); never report negative rates
+			avgrx += max(0, self.rx[x + 1] - self.rx[x])
+			avgtx += max(0, self.tx[x + 1] - self.tx[x])
 		if l == 0 or INTERVAL == 0:
 			return 0, 0
 		return int(avgrx / l / INTERVAL), int(avgtx / l / INTERVAL)

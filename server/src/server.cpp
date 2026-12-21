@@ -233,7 +233,7 @@ void CServer::Update()
 			{
 				RecordFailedAuth(m_Network.ClientAddr(ClientID));
 				m_Network.Drop(ClientID, "Fuck off.");
-				return;
+				continue;
 			}
 
 			str_copy(aUsername, aBuf, pTmp - aBuf + 1);
@@ -242,7 +242,7 @@ void CServer::Update()
 			{
 				RecordFailedAuth(m_Network.ClientAddr(ClientID));
 				m_Network.Drop(ClientID, "Username and password must not be blank.");
-				return;
+				continue;
 			}
 
 			for(int i = 0; i < NET_MAX_CLIENTS; i++)
@@ -301,7 +301,7 @@ void CServer::Update()
 			m_Network.Drop(i, "Authentication timeout.");
 		}
 		else if(m_aClients[i].m_State == CClient::STATE_AUTHED &&
-			time_get() > m_aClients[i].m_LastReceived + 15 * time_freq())
+			time_get() > m_aClients[i].m_LastReceived + 60 * time_freq())
 			m_Network.Drop(i, "Timeout.");
 	}
 }

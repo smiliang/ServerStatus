@@ -44,6 +44,10 @@ check_network () {
 			if timeout 2 bash -c 'exec 3<>/dev/tcp/$1/$2' _ "$host" "$port" 2> /dev/null; then
 				return 0
 			fi
+		elif command_exists nc; then
+			if nc -w 2 -z "$host" "$port" 2> /dev/null; then
+				return 0
+			fi
 		elif bash -c 'exec 3<>/dev/tcp/$1/$2' _ "$host" "$port" 2> /dev/null; then
 			return 0
 		fi
@@ -66,8 +70,9 @@ network_speed () {
 	sum_rx=0
 	sum_tx=0
 	for (( i = 1; i < ${#RX_HIST[@]}; i++ )); do
-		sum_rx=$(( sum_rx + RX_HIST[i] - RX_HIST[i - 1] ))
-		sum_tx=$(( sum_tx + TX_HIST[i] - TX_HIST[i - 1] ))
+		# counters can reset (restart/reboot); never report negative rates
+		(( RX_HIST[i] > RX_HIST[i - 1] )) && sum_rx=$(( sum_rx + RX_HIST[i] - RX_HIST[i - 1] ))
+		(( TX_HIST[i] > TX_HIST[i - 1] )) && sum_tx=$(( sum_tx + TX_HIST[i] - TX_HIST[i - 1] ))
 	done
 	l=${#RX_HIST[@]}
 	if (( l > 0 && INTERVAL > 0 )); then

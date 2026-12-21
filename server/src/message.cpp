@@ -338,7 +338,7 @@ void MessageBot::startBot()
         });
 
         dbg_msg("Bot username: %s\n", m_bot->getApi().getMe()->username.c_str());
-        TgBot::TgLongPoll longPoll(*m_bot, 100, 2);
+        TgBot::TgLongPoll longPoll(*m_bot, 100, 1);
         while (!m_Stop.load()) {
             dbg_msg("Bot", "Long poll started \n");
             longPoll.start();

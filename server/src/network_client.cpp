@@ -165,7 +165,7 @@ int CNetworkClient::Send(const char *pLine)
 	while(1)
 	{
 		int Send = net_tcp_send(m_Socket, pData, Length);
-		if(Send < 0)
+		if(Send <= 0)
 		{
 			m_State = NET_CONNSTATE_ERROR;
 			str_copy(m_aErrorString, "failed to send packet", sizeof(m_aErrorString));

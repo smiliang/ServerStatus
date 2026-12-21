@@ -104,9 +104,12 @@ class Traffic:
 
 		l = len(self.rx)
 		for x in range(l - 1):
-			avgrx += self.rx[x + 1] - self.rx[x]
-			avgtx += self.tx[x + 1] - self.tx[x]
+			# counters can reset (restart/reboot); never report negative rates
+			avgrx += max(0, self.rx[x + 1] - self.rx[x])
+			avgtx += max(0, self.tx[x + 1] - self.tx[x])
 
+		if l == 0 or INTERVAL == 0:
+			return 0, 0
 		avgrx = int(avgrx / l / INTERVAL)
 		avgtx = int(avgtx / l / INTERVAL)
 
