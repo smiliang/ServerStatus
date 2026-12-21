@@ -40,6 +40,7 @@ CConfig::CConfig()
 	str_copy(m_aWebDir, "../status/", sizeof(m_aWebDir)); // -d, --web-dir
 	str_copy(m_aTemplateFile, "template.html", sizeof(m_aTemplateFile));
 	str_copy(m_aJSONFile, "json/stats.json", sizeof(m_aJSONFile));
+	str_copy(m_aHistoryFile, "json/history.json", sizeof(m_aHistoryFile));
 	str_copy(m_aBindAddr, "", sizeof(m_aBindAddr)); // -b, --bind
 	m_Port = 35601; // -p, --port
 }
@@ -147,6 +148,122 @@ static bool json_get_bool(const json_value &Value, bool *pOut)
 	return true;
 }
 
+/* 24h history: updates are folded into one sample per minute (averages of
+   CPU percent and of the network rx/tx rates reported by the client). The
+   ring keeps at most CClient::HISTORY_MAX_SAMPLES entries. Callers hold
+   the clients mutex. */
+static void HistoryPush(CMain::CClient *pClient, const CMain::CClient::CHistorySample &Sample)
+{
+	CMain::CClient::CHistory *pHistory = &pClient->m_History;
+	if(pHistory->m_Count > 0)
+	{
+		const CMain::CClient::CHistorySample &Last =
+			pHistory->m_aSamples[(pHistory->m_Head + pHistory->m_Count - 1) % CMain::CClient::HISTORY_MAX_SAMPLES];
+		if(Last.m_Time == Sample.m_Time) // e.g. a bucket restored from disk
+		{
+			pHistory->m_aSamples[(pHistory->m_Head + pHistory->m_Count - 1) % CMain::CClient::HISTORY_MAX_SAMPLES] = Sample;
+			return;
+		}
+	}
+	int Slot = (pHistory->m_Head + pHistory->m_Count) % CMain::CClient::HISTORY_MAX_SAMPLES;
+	pHistory->m_aSamples[Slot] = Sample;
+	if(pHistory->m_Count < CMain::CClient::HISTORY_MAX_SAMPLES)
+		++pHistory->m_Count;
+	else
+		pHistory->m_Head = (Slot + 1) % CMain::CClient::HISTORY_MAX_SAMPLES;
+	pHistory->m_Dirty = true;
+}
+
+static void HistoryFinalizeBucket(CMain::CClient *pClient)
+{
+	CMain::CClient::CHistory *pHistory = &pClient->m_History;
+	if(pHistory->m_BucketTime == 0 || pHistory->m_BucketCount <= 0)
+		return;
+	CMain::CClient::CHistorySample Sample;
+	Sample.m_Time = pHistory->m_BucketTime;
+	Sample.m_Cpu = pHistory->m_CpuSum / pHistory->m_BucketCount;
+	Sample.m_NetworkRx = pHistory->m_RxSum / pHistory->m_BucketCount;
+	Sample.m_NetworkTx = pHistory->m_TxSum / pHistory->m_BucketCount;
+	Sample.m_Delay = pHistory->m_DelayCount > 0 ? pHistory->m_DelaySum / pHistory->m_DelayCount : -1;
+	pHistory->m_BucketTime = 0;
+	pHistory->m_CpuSum = 0;
+	pHistory->m_RxSum = 0;
+	pHistory->m_TxSum = 0;
+	pHistory->m_DelaySum = 0;
+	pHistory->m_DelayCount = 0;
+	pHistory->m_BucketCount = 0;
+	HistoryPush(pClient, Sample);
+}
+
+static void HistoryPrune(CMain::CClient *pClient, int64_t Now)
+{
+	CMain::CClient::CHistory *pHistory = &pClient->m_History;
+	while(pHistory->m_Count > 0
+		&& pHistory->m_aSamples[pHistory->m_Head].m_Time < Now - CMain::CClient::HISTORY_WINDOW_SEC)
+	{
+		pHistory->m_Head = (pHistory->m_Head + 1) % CMain::CClient::HISTORY_MAX_SAMPLES;
+		--pHistory->m_Count;
+	}
+}
+
+static void HistoryRecord(CMain::CClient *pClient, double Cpu, int64_t Rx, int64_t Tx, int64_t Delay)
+{
+	CMain::CClient::CHistory *pHistory = &pClient->m_History;
+	int64_t Now = (int64_t)time(0);
+	int64_t Bucket = Now - Now % CMain::CClient::HISTORY_BUCKET_SEC;
+	if(pHistory->m_BucketTime != Bucket)
+	{
+		HistoryFinalizeBucket(pClient);
+		HistoryPrune(pClient, Now);
+		pHistory->m_BucketTime = Bucket;
+		pHistory->m_CpuSum = 0;
+		pHistory->m_RxSum = 0;
+		pHistory->m_TxSum = 0;
+		pHistory->m_DelaySum = 0;
+		pHistory->m_DelayCount = 0;
+		pHistory->m_BucketCount = 0;
+	}
+	if(Cpu >= 0)
+		pHistory->m_CpuSum += Cpu;
+	if(Rx >= 0)
+		pHistory->m_RxSum += Rx;
+	if(Tx >= 0)
+		pHistory->m_TxSum += Tx;
+	if(Delay >= 0)
+	{
+		pHistory->m_DelaySum += Delay;
+		++pHistory->m_DelayCount;
+	}
+	++pHistory->m_BucketCount;
+}
+
+/* Sample Index counts finalized samples first, then the open bucket. */
+static bool HistorySampleAt(CMain::CClient *pClient, int Index, CMain::CClient::CHistorySample *pOut)
+{
+	CMain::CClient::CHistory *pHistory = &pClient->m_History;
+	if(Index < pHistory->m_Count)
+	{
+		*pOut = pHistory->m_aSamples[(pHistory->m_Head + Index) % CMain::CClient::HISTORY_MAX_SAMPLES];
+		return true;
+	}
+	if(Index == pHistory->m_Count && pHistory->m_BucketTime != 0 && pHistory->m_BucketCount > 0)
+	{
+		pOut->m_Time = pHistory->m_BucketTime;
+		pOut->m_Cpu = pHistory->m_CpuSum / pHistory->m_BucketCount;
+		pOut->m_NetworkRx = pHistory->m_RxSum / pHistory->m_BucketCount;
+		pOut->m_NetworkTx = pHistory->m_TxSum / pHistory->m_BucketCount;
+		pOut->m_Delay = pHistory->m_DelayCount > 0 ? pHistory->m_DelaySum / pHistory->m_DelayCount : -1;
+		return true;
+	}
+	return false;
+}
+
+static int HistorySampleCount(CMain::CClient *pClient)
+{
+	CMain::CClient::CHistory *pHistory = &pClient->m_History;
+	return pHistory->m_Count + ((pHistory->m_BucketTime != 0 && pHistory->m_BucketCount > 0) ? 1 : 0);
+}
+
 static void json_copy_string(char *pDst, int DstSize, const json_value &Value)
 {
 	if(DstSize <= 0)
@@ -234,6 +351,7 @@ int CMain::HandleMessage(int ClientNetID, char *pMessage)
 		int64_t ValueInt;
 		double ValueDouble;
 		bool ValueBool;
+		pClient->m_Stats.m_Delay = -1;
 		if(json_get_int64(rStart["uptime"], &ValueInt))
 			pClient->m_Stats.m_Uptime = ValueInt;
 		if(json_get_double(rStart["load"], &ValueDouble))
@@ -267,6 +385,15 @@ int CMain::HandleMessage(int ClientNetID, char *pMessage)
 		if(json_get_bool(rStart["online6"], &ValueBool) && pClient->m_ClientNetType == NETTYPE_IPV4)
 			pClient->m_Stats.m_Online6 = ValueBool;
 		json_copy_string(pClient->m_Stats.m_aCustom, sizeof(pClient->m_Stats.m_aCustom), rStart["custom"]);
+		// One-way delay: clients stamp "sent" (epoch ms) just before sending.
+		// Reject implausible values (clock skew / stale timestamp) as unknown.
+		int64_t SentMs;
+		if(json_get_int64(rStart["sent"], &SentMs) && SentMs > 0)
+		{
+			int64_t DelayMs = time_get() / 1000 - SentMs;
+			if(DelayMs >= 0 && DelayMs <= 60000)
+				pClient->m_Stats.m_Delay = DelayMs;
+		}
 
 		if(m_Config.m_Verbose)
 		{
@@ -276,6 +403,8 @@ int CMain::HandleMessage(int ClientNetID, char *pMessage)
 
 		// clean up
 		json_value_free(pJsonData);
+
+		HistoryRecord(pClient, pClient->m_Stats.m_CPU, pClient->m_Stats.m_NetworkRx, pClient->m_Stats.m_NetworkTx, pClient->m_Stats.m_Delay);
 
 		if(pClient->m_Stats.m_Pong)
 			m_Server.Network()->Send(ClientNetID, "0");
@@ -308,13 +437,16 @@ void CMain::JSONUpdateThread(void *pUser)
 
 	while(gs_Running)
 	{
-		const int FileCapacity = NET_MAX_CLIENTS * 8192 + 1024;
+		// Each client may carry up to HISTORY_MAX_SAMPLES history entries (~84 bytes each).
+		const int FileCapacity = NET_MAX_CLIENTS * (8192 + CClient::HISTORY_MAX_SAMPLES * 84) + 1024;
 		const int MsgCapacity = NET_MAX_CLIENTS * 256 + 256;
 		char *aFileBuf = (char *)mem_alloc(FileCapacity, 1);
+		char *aHistoryBuf = (char *)mem_alloc(FileCapacity, 1);
 		char *aMsgBuff = (char *)mem_alloc(MsgCapacity, 1);
-		if(!aFileBuf || !aMsgBuff)
+		if(!aFileBuf || !aHistoryBuf || !aMsgBuff)
 		{
 			mem_free(aFileBuf);
+			mem_free(aHistoryBuf);
 			mem_free(aMsgBuff);
 			thread_sleep(1000);
 			continue;
@@ -322,6 +454,8 @@ void CMain::JSONUpdateThread(void *pUser)
 		char *pBuf = aFileBuf;
 		char *pMsgBuf = aMsgBuff;
 		int FileLength = 0;
+		int HistoryLength = 0;
+		bool HistoryDirty = false;
 
 		{
 			std::lock_guard<std::recursive_mutex> Lock(*m_pJSONUpdateThreadData->pClientsMutex);
@@ -334,9 +468,11 @@ void CMain::JSONUpdateThread(void *pUser)
 			{
 				if(!pClients[i].m_Active || pClients[i].m_Disabled)
 					continue;
+				HistoryPrune(&pClients[i], (int64_t)time(0));
+				int SampleCount = HistorySampleCount(&pClients[i]);
 				// reserve room for one full entry plus the trailer so
 				// str_format never truncates into malformed JSON
-				if(FileCapacity - (pBuf - aFileBuf) < 8192)
+				if(FileCapacity - (pBuf - aFileBuf) < 8192 + SampleCount * 84 + 256)
 					break;
 
 				char aEscapedName[1024];
@@ -366,8 +502,8 @@ void CMain::JSONUpdateThread(void *pUser)
 					char aEscapedCustom[4096];
 					json_escape(aEscapedCustom, sizeof(aEscapedCustom), pClients[i].m_Stats.m_aCustom);
 
-					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": %s, \"online6\": %s, \"uptime\": \"%s\", \"load\": %.2f, \"network_rx\": %" PRId64 ", \"network_tx\": %" PRId64 ", \"network_in\": %" PRId64 ", \"network_out\": %" PRId64 ", \"traffic_rst_day\": %" PRId64 ", \"cpu\": %d, \"memory_total\": %" PRId64 ", \"memory_used\": %" PRId64 ", \"swap_total\": %" PRId64 ", \"swap_used\": %" PRId64 ", \"hdd_total\": %" PRId64 ", \"hdd_used\": %" PRId64 ", \"custom\": \"%s\" },\n",
-						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation, pClients[i].m_Stats.m_Online4 ? "true" : "false", pClients[i].m_Stats.m_Online6 ? "true" : "false",	aUptime, pClients[i].m_Stats.m_Load, pClients[i].m_Stats.m_NetworkRx, pClients[i].m_Stats.m_NetworkTx, pClients[i].m_Stats.m_NetworkIn, pClients[i].m_Stats.m_NetworkOut, pClients[i].m_Stats.m_TrafficRstDay, (int)pClients[i].m_Stats.m_CPU, pClients[i].m_Stats.m_MemTotal, pClients[i].m_Stats.m_MemUsed, pClients[i].m_Stats.m_SwapTotal, pClients[i].m_Stats.m_SwapUsed, pClients[i].m_Stats.m_HDDTotal, pClients[i].m_Stats.m_HDDUsed, aEscapedCustom);
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": %s, \"online6\": %s, \"uptime\": \"%s\", \"load\": %.2f, \"network_rx\": %" PRId64 ", \"network_tx\": %" PRId64 ", \"network_in\": %" PRId64 ", \"network_out\": %" PRId64 ", \"traffic_rst_day\": %" PRId64 ", \"cpu\": %d, \"delay\": %" PRId64 ", \"memory_total\": %" PRId64 ", \"memory_used\": %" PRId64 ", \"swap_total\": %" PRId64 ", \"swap_used\": %" PRId64 ", \"hdd_total\": %" PRId64 ", \"hdd_used\": %" PRId64 ", \"custom\": \"%s\", \"history\": [",
+						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation, pClients[i].m_Stats.m_Online4 ? "true" : "false", pClients[i].m_Stats.m_Online6 ? "true" : "false",	aUptime, pClients[i].m_Stats.m_Load, pClients[i].m_Stats.m_NetworkRx, pClients[i].m_Stats.m_NetworkTx, pClients[i].m_Stats.m_NetworkIn, pClients[i].m_Stats.m_NetworkOut, pClients[i].m_Stats.m_TrafficRstDay, (int)pClients[i].m_Stats.m_CPU, pClients[i].m_Stats.m_Delay, pClients[i].m_Stats.m_MemTotal, pClients[i].m_Stats.m_MemUsed, pClients[i].m_Stats.m_SwapTotal, pClients[i].m_Stats.m_SwapUsed, pClients[i].m_Stats.m_HDDTotal, pClients[i].m_Stats.m_HDDUsed, aEscapedCustom);
 					pBuf += strlen(pBuf);
 
 					pClients[i].m_clientObserver.setIpv4Online(pClients[i].m_Stats.m_Online4);
@@ -376,10 +512,23 @@ void CMain::JSONUpdateThread(void *pUser)
 				}
 				else
 				{
-					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": false, \"online6\": false },\n",
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": false, \"online6\": false, \"history\": [",
 						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation);
 					pBuf += strlen(pBuf);
 				}
+				// 24h history, oldest first; the open minute bucket is included
+				// so the page shows data before the first minute elapses.
+				for(int s = 0; s < SampleCount; s++)
+				{
+					CMain::CClient::CHistorySample Sample;
+					if(!HistorySampleAt(&pClients[i], s, &Sample))
+						break;
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "%s{ \"t\": %lld, \"cpu\": %.1f, \"network_rx\": %lld, \"network_tx\": %lld, \"delay\": %lld }",
+						s ? ", " : "", (long long)Sample.m_Time, Sample.m_Cpu, (long long)Sample.m_NetworkRx, (long long)Sample.m_NetworkTx, (long long)Sample.m_Delay);
+					pBuf += strlen(pBuf);
+				}
+				str_format(pBuf, FileCapacity - (pBuf - aFileBuf), " ] },\n");
+				pBuf += strlen(pBuf);
 				HasEntry = true;
 
 				pClients[i].m_clientObserver.shouldSendMsg();
@@ -402,6 +551,52 @@ void CMain::JSONUpdateThread(void *pUser)
 				m_pJSONUpdateThreadData->m_ReloadRequired--;
 			}
 			FileLength = (int)((pEnd + strlen(pEnd)) - aFileBuf);
+
+			// Persist finalized history so it survives a restart. Only written
+			// when a minute bucket closed since the last save.
+			for(int i = 0; i < NET_MAX_CLIENTS; i++)
+			{
+				if(pClients[i].m_Active && !pClients[i].m_Disabled && pClients[i].m_History.m_Dirty)
+				{
+					HistoryDirty = true;
+					break;
+				}
+			}
+			if(HistoryDirty)
+			{
+				char *pHistBuf = aHistoryBuf;
+				str_format(pHistBuf, FileCapacity, "{\n\"servers\": [\n");
+				pHistBuf += strlen(pHistBuf);
+				bool HasHistEntry = false;
+				for(int i = 0; i < NET_MAX_CLIENTS; i++)
+				{
+					if(!pClients[i].m_Active || pClients[i].m_Disabled || pClients[i].m_History.m_Count == 0)
+						continue;
+					if(FileCapacity - (pHistBuf - aHistoryBuf) < 1024 + pClients[i].m_History.m_Count * 84 + 256)
+						break;
+					char aEscapedUsername[256];
+					json_escape(aEscapedUsername, sizeof(aEscapedUsername), pClients[i].m_aUsername);
+					str_format(pHistBuf, FileCapacity - (pHistBuf - aHistoryBuf), "{ \"username\": \"%s\", \"history\": [", aEscapedUsername);
+					pHistBuf += strlen(pHistBuf);
+					for(int s = 0; s < pClients[i].m_History.m_Count; s++)
+					{
+						CMain::CClient::CHistorySample Sample;
+						if(!HistorySampleAt(&pClients[i], s, &Sample) || Sample.m_Time != pClients[i].m_History.m_aSamples[(pClients[i].m_History.m_Head + s) % CClient::HISTORY_MAX_SAMPLES].m_Time)
+							break;
+						// Only finalized samples are persisted, not the open bucket.
+						str_format(pHistBuf, FileCapacity - (pHistBuf - aHistoryBuf), "%s{ \"t\": %lld, \"cpu\": %.1f, \"network_rx\": %lld, \"network_tx\": %lld, \"delay\": %lld }",
+							s ? ", " : "", (long long)Sample.m_Time, Sample.m_Cpu, (long long)Sample.m_NetworkRx, (long long)Sample.m_NetworkTx, (long long)Sample.m_Delay);
+						pHistBuf += strlen(pHistBuf);
+					}
+					str_format(pHistBuf, FileCapacity - (pHistBuf - aHistoryBuf), " ] },\n");
+					pHistBuf += strlen(pHistBuf);
+					pClients[i].m_History.m_Dirty = false;
+					HasHistEntry = true;
+				}
+				char *pHistEnd = HasHistEntry ? pHistBuf - 2 : pHistBuf;
+				str_format(pHistEnd, FileCapacity - (pHistEnd - aHistoryBuf), "\n],\n\"updated\": \"%lld\"\n}", (long long)time(0));
+				HistoryLength = (int)((pHistEnd + strlen(pHistEnd)) - aHistoryBuf);
+			}
 		}
 
 		char aJSONFileTmp[1024];
@@ -411,6 +606,7 @@ void CMain::JSONUpdateThread(void *pUser)
 		{
 			dbg_msg("main", "Couldn't open %s", aJSONFileTmp);
 			mem_free(aFileBuf);
+			mem_free(aHistoryBuf);
 			mem_free(aMsgBuff);
 			thread_sleep(1000);
 			continue;
@@ -420,14 +616,120 @@ void CMain::JSONUpdateThread(void *pUser)
 		io_close(File);
 		fs_rename(aJSONFileTmp, pConfig->m_aJSONFile);
 
+		if(HistoryDirty && HistoryLength > 0 && pConfig->m_aHistoryFile[0])
+		{
+			char aHistoryFileTmp[1024];
+			str_format(aHistoryFileTmp, sizeof(aHistoryFileTmp), "%s~", pConfig->m_aHistoryFile);
+			IOHANDLE HistoryFile = io_open(aHistoryFileTmp, IOFLAG_WRITE);
+			if(HistoryFile)
+			{
+				io_write(HistoryFile, aHistoryBuf, HistoryLength);
+				io_flush(HistoryFile);
+				io_close(HistoryFile);
+				fs_rename(aHistoryFileTmp, pConfig->m_aHistoryFile);
+			}
+			else
+				dbg_msg("main", "Couldn't open %s", aHistoryFileTmp);
+		}
+
 		if (pMsgBuf - aMsgBuff > 0) {
 			m_pJSONUpdateThreadData->pMsgBot->sendMessage(aMsgBuff);
 		}
 		mem_free(aFileBuf);
+		mem_free(aHistoryBuf);
 		mem_free(aMsgBuff);
 		thread_sleep(1000);
 	}
 	dbg_msg("main", "JSONUpdateThread");
+}
+
+void CMain::LoadHistory()
+{
+	if(!m_Config.m_aHistoryFile[0])
+		return;
+	IOHANDLE File = io_open(m_Config.m_aHistoryFile, IOFLAG_READ);
+	if(!File)
+		return; // no history yet: first run
+	int FileSize = (int)io_length(File);
+	if(FileSize <= 0)
+	{
+		io_close(File);
+		return;
+	}
+	char *pFileData = (char *)mem_alloc(FileSize + 1, 1);
+	if(!pFileData)
+	{
+		io_close(File);
+		return;
+	}
+	if(io_read(File, pFileData, FileSize) != (unsigned)FileSize)
+	{
+		dbg_msg("main", "Couldn't read %s", m_Config.m_aHistoryFile);
+		io_close(File);
+		mem_free(pFileData);
+		return;
+	}
+	pFileData[FileSize] = 0;
+	io_close(File);
+
+	json_settings JsonSettings;
+	mem_zero(&JsonSettings, sizeof(JsonSettings));
+	char aError[256];
+	json_value *pJsonData = json_parse_ex(&JsonSettings, pFileData, strlen(pFileData), aError);
+	if(!pJsonData)
+	{
+		dbg_msg("main", "JSON Error in file %s: %s (starting with empty history)", m_Config.m_aHistoryFile, aError);
+		mem_free(pFileData);
+		return;
+	}
+
+	std::lock_guard<std::recursive_mutex> Lock(m_ClientsMutex);
+	int64_t Now = (int64_t)time(0);
+	const json_value &rServers = (*pJsonData)["servers"];
+	if(rServers.type == json_array)
+	{
+		for(unsigned i = 0; i < rServers.u.array.length; i++)
+		{
+			char aUsername[128];
+			json_copy_string(aUsername, sizeof(aUsername), rServers[i]["username"]);
+			CClient *pClient = 0;
+			for(int j = 0; j < NET_MAX_CLIENTS; j++)
+			{
+				if(Client(j)->m_Active && !Client(j)->m_Disabled && str_comp(Client(j)->m_aUsername, aUsername) == 0)
+				{
+					pClient = Client(j);
+					break;
+				}
+			}
+			if(!pClient)
+				continue;
+			const json_value &rHistory = rServers[i]["history"];
+			if(rHistory.type != json_array)
+				continue;
+			for(unsigned s = 0; s < rHistory.u.array.length; s++)
+			{
+				int64_t T, Rx, Tx;
+				double Cpu;
+				if(!json_get_int64(rHistory[s]["t"], &T) || !json_get_double(rHistory[s]["cpu"], &Cpu)
+					|| !json_get_int64(rHistory[s]["network_rx"], &Rx) || !json_get_int64(rHistory[s]["network_tx"], &Tx))
+					continue;
+				if(T <= 0 || T < Now - CClient::HISTORY_WINDOW_SEC || Cpu < 0 || Rx < 0 || Tx < 0)
+					continue;
+				CMain::CClient::CHistorySample Sample;
+				Sample.m_Time = T - T % CClient::HISTORY_BUCKET_SEC;
+				Sample.m_Cpu = Cpu;
+				Sample.m_NetworkRx = Rx;
+				Sample.m_NetworkTx = Tx;
+				// "delay" is absent in history files written before it was recorded.
+				int64_t Delay;
+				Sample.m_Delay = json_get_int64(rHistory[s]["delay"], &Delay) && Delay >= -1 && Delay <= 60000 ? Delay : -1;
+				HistoryPush(pClient, Sample);
+			}
+			pClient->m_History.m_Dirty = false;
+		}
+	}
+	json_value_free(pJsonData);
+	mem_free(pFileData);
 }
 
 int CMain::ReadConfig()
@@ -477,6 +779,25 @@ int CMain::ReadConfig()
 			continue;
 
 		m_Server.Network()->Drop(Client(i)->m_ClientNetID, "Server reloading...");
+	}
+	// History is keyed by username, not by slot, so a reload must not wipe it.
+	struct CHistorySnapshot
+	{
+		char m_aUsername[128];
+		CClient::CHistory m_History;
+	};
+	CHistorySnapshot *pSnapshots = (CHistorySnapshot *)mem_alloc(sizeof(CHistorySnapshot) * NET_MAX_CLIENTS, 1);
+	int SnapshotCount = 0;
+	if(pSnapshots)
+	{
+		for(int i = 0; i < NET_MAX_CLIENTS; i++)
+		{
+			if(!Client(i)->m_Active || !Client(i)->m_aUsername[0])
+				continue;
+			str_copy(pSnapshots[SnapshotCount].m_aUsername, Client(i)->m_aUsername, sizeof(pSnapshots[SnapshotCount].m_aUsername));
+			pSnapshots[SnapshotCount].m_History = Client(i)->m_History;
+			++SnapshotCount;
+		}
 	}
 	mem_zero(m_aClients, sizeof(m_aClients));
 	for(int i = 0; i < NET_MAX_CLIENTS; i++)
@@ -540,6 +861,24 @@ int CMain::ReadConfig()
 	json_value_free(pJsonData);
 	mem_free(pFileData);
 
+	if(pSnapshots)
+	{
+		for(int i = 0; i < NET_MAX_CLIENTS; i++)
+		{
+			if(!Client(i)->m_Active || !Client(i)->m_aUsername[0])
+				continue;
+			for(int s = 0; s < SnapshotCount; s++)
+			{
+				if(str_comp(pSnapshots[s].m_aUsername, Client(i)->m_aUsername) == 0)
+				{
+					Client(i)->m_History = pSnapshots[s].m_History;
+					break;
+				}
+			}
+		}
+		mem_free(pSnapshots);
+	}
+
 	// tell clients to reload the page
 	m_JSONUpdateThreadData.m_ReloadRequired = 2;
 
@@ -560,6 +899,8 @@ int CMain::Run()
 
 	if(ReadConfig())
 		return 1;
+
+	LoadHistory();
 
     void *BotThread = thread_create_ex(StartBotThread, &m_msgBot);
 
@@ -649,6 +990,8 @@ int main(int argc, const char *argv[])
 	char aTmp[1024];
 	str_format(aTmp, sizeof(aTmp), "%s%s", Config.m_aWebDir, Config.m_aJSONFile);
 	str_copy(Config.m_aJSONFile, aTmp, sizeof(Config.m_aJSONFile));
+	str_format(aTmp, sizeof(aTmp), "%s%s", Config.m_aWebDir, Config.m_aHistoryFile);
+	str_copy(Config.m_aHistoryFile, aTmp, sizeof(Config.m_aHistoryFile));
 
 	CMain Main(Config);
 	RetVal = Main.Run();

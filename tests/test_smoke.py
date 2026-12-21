@@ -131,6 +131,81 @@ class SmokeTest(unittest.TestCase):
         finally:
             sock.close()
 
+    def test_update_records_24h_history(self):
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
+            self._recv_until(sock, b"IPv4")
+            sock.sendall(f"update {UPDATE}\n".encode())
+            stats_path = self.web_dir / "json" / "stats.json"
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    data = json.loads(stats_path.read_text())
+                    for server in data["servers"]:
+                        history = server.get("history")
+                        if history:
+                            self.assertEqual(len(history), 1)
+                            sample = history[0]
+                            self.assertEqual(sample["cpu"], 42.0)
+                            self.assertEqual(sample["network_rx"], 1000)
+                            self.assertEqual(sample["network_tx"], 2000)
+                            # Minute-aligned and recent: the open bucket is reported immediately.
+                            self.assertEqual(sample["t"] % 60, 0)
+                            self.assertLessEqual(abs(time.time() - sample["t"]), 120)
+                            return
+                except (OSError, ValueError, KeyError):
+                    pass
+                time.sleep(0.1)
+            self.fail("stats.json did not contain history for the update")
+        finally:
+            sock.close()
+
+    def _wait_for_delay(self, expected):
+        stats_path = self.web_dir / "json" / "stats.json"
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                data = json.loads(stats_path.read_text())
+                for server in data["servers"]:
+                    if server.get("cpu") == 42 and "delay" in server:
+                        delay = server["delay"]
+                        if expected == "known":
+                            self.assertGreaterEqual(delay, 0)
+                            self.assertLessEqual(delay, 5000)  # same machine: a few ms
+                            self.assertTrue(server.get("history") and server["history"][-1]["delay"] >= 0)
+                            return
+                        if expected == "unknown" and delay == -1:
+                            return
+            except (OSError, ValueError, KeyError, IndexError):
+                pass
+            time.sleep(0.1)
+        self.fail(f"stats.json did not show delay={expected}")
+
+    def test_delay_from_sent_timestamp(self):
+        payload = json.loads(UPDATE)
+        payload["sent"] = int(time.time() * 1000)
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
+            self._recv_until(sock, b"IPv4")
+            sock.sendall(f"update {json.dumps(payload)}\n".encode())
+            self._wait_for_delay("known")
+        finally:
+            sock.close()
+
+    def test_future_sent_timestamp_is_unknown(self):
+        payload = json.loads(UPDATE)
+        payload["sent"] = int(time.time() * 1000) + 60_000  # clock-skewed: not a plausible delay
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "s01", "pw-one"))
+            self._recv_until(sock, b"IPv4")
+            sock.sendall(f"update {json.dumps(payload)}\n".encode())
+            self._wait_for_delay("unknown")
+        finally:
+            sock.close()
+
     def test_disabled_user_is_rejected(self):
         sock = self.connect()
         try:

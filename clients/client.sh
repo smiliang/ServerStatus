@@ -273,7 +273,9 @@ while $RUNNING; do
 		network_speed
 		get_traffic
 
-		printf 'update {%s"uptime": %s, "load": %s, "memory_total": %s, "memory_used": %s, "swap_total": %s, "swap_used": %s, "hdd_total": %s, "hdd_used": %s, "cpu": %s.0, "network_rx": %s, "network_tx": %s, "network_in": %s, "network_out": %s, "traffic_rst_day": %s }\n' "$Online" "$Uptime" "$Load" "$MemTotal" "$MemUsed" "$SwapTotal" "$SwapUsed" "$HDD_TOTAL" "$HDD_USED" "$DIFF_USAGE" "$SpeedRx" "$SpeedTx" "$NET_IN" "$NET_OUT" "$TRAFFIC_RST_DAY"
+		SENT=$(date +%s%3N 2>/dev/null)
+		[[ $SENT == *N* || -z $SENT ]] && SENT=$(( $(date +%s) * 1000 )) # epoch ms for the server's one-way delay; fallback on BSD date
+		printf 'update {%s"uptime": %s, "load": %s, "memory_total": %s, "memory_used": %s, "swap_total": %s, "swap_used": %s, "hdd_total": %s, "hdd_used": %s, "cpu": %s.0, "network_rx": %s, "network_tx": %s, "network_in": %s, "network_out": %s, "traffic_rst_day": %s, "sent": %s }\n' "$Online" "$Uptime" "$Load" "$MemTotal" "$MemUsed" "$SwapTotal" "$SwapUsed" "$HDD_TOTAL" "$HDD_USED" "$DIFF_USAGE" "$SpeedRx" "$SpeedTx" "$NET_IN" "$NET_OUT" "$TRAFFIC_RST_DAY" "$SENT"
 	done | "${NETCMD[@]}" "$SERVER" "$PORT" | while IFS= read -r line; do
 		if [[ ! -f $CHECK_IP_FILE ]]; then
 			if [[ $line == *"IPv6"* ]]; then

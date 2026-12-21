@@ -15,6 +15,7 @@ public:
 	char m_aWebDir[1024];
 	char m_aTemplateFile[1024];
 	char m_aJSONFile[1024];
+	char m_aHistoryFile[1024];
 	char m_aBindAddr[256];
 	int m_Port;
 
@@ -28,8 +29,40 @@ class CMain
     MessageBot m_msgBot;
 	std::recursive_mutex m_ClientsMutex;
 
+public:
 	struct CClient
 	{
+		// One entry per minute, covering the last 24 hours (1440 buckets).
+		enum
+		{
+			HISTORY_MAX_SAMPLES = 1440,
+			HISTORY_WINDOW_SEC = 24 * 60 * 60,
+			HISTORY_BUCKET_SEC = 60,
+		};
+		struct CHistorySample
+		{
+			int64_t m_Time; // minute-aligned unix timestamp
+			double m_Cpu; // average CPU percent for the minute
+			int64_t m_NetworkRx; // average bytes/sec for the minute
+			int64_t m_NetworkTx; // average bytes/sec for the minute
+			int64_t m_Delay; // average one-way delay (client -> server) in ms, -1 if unknown
+		};
+		struct CHistory
+		{
+			CHistorySample m_aSamples[HISTORY_MAX_SAMPLES];
+			int m_Count; // valid samples, oldest at m_Head
+			int m_Head;
+			// Open (not yet closed) minute bucket, accumulated from updates.
+			int64_t m_BucketTime; // 0 when no bucket is open
+			double m_CpuSum;
+			int64_t m_RxSum;
+			int64_t m_TxSum;
+			int64_t m_DelaySum;
+			int m_DelayCount;
+			int m_BucketCount;
+			bool m_Dirty; // finalized samples not yet written to history.json
+		} m_History;
+
 		bool m_Active;
 		bool m_Disabled;
 		bool m_Connected;
@@ -63,6 +96,7 @@ class CMain
 			int64_t m_HDDTotal;
 			int64_t m_HDDUsed;
 			double m_CPU;
+			int64_t m_Delay; // one-way delay of the latest update in ms, -1 if unknown
 			char m_aCustom[512];
 			// Options
 			bool m_Pong;
@@ -89,6 +123,7 @@ public:
 	void OnDelClient(int ClientNetID);
 	int HandleMessage(int ClientNetID, char *pMessage);
 	int ReadConfig();
+	void LoadHistory();
 	int Run();
 
 	CClient *Client(int ClientID) { return &m_aClients[ClientID]; }

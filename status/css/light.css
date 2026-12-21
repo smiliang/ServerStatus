@@ -14,6 +14,10 @@ body { background: #ebebeb url('../img/light.png'); }
 tr.even.expandRow > :hover { background: #F9F9F9 !important; }
 tr.odd.expandRow > :hover { background: #FFF !important; }
 .expandRow > td { padding: 0 !important; border-top: 0px !important; }
+#expand_history { text-align: left; padding: 6px 12px 10px; }
+#expand_history_summary { font-weight: 600; margin-bottom: 6px; }
+#expand_history canvas { display: block; width: 100%; height: 120px; margin-bottom: 6px; }
+#expand_history_legend { font-size: 12px; opacity: 0.8; }
 #cpu, #ram, #hdd, #network { min-width: 55px; max-width: 100px; }
 
 @media only screen and (max-width: 992px) {

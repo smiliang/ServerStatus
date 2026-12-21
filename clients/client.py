@@ -339,6 +339,7 @@ if __name__ == '__main__':
 				array['network_in'] = NET_IN
 				array['network_out'] = NET_OUT
 				array['traffic_rst_day'] = TRAFFIC_RST_DAY
+				array['sent'] = int(time.time() * 1000)  # epoch ms, stamped just before sending (server measures one-way delay)
 				updateContent = "update " + json.dumps(array) + "\n"
 				s.send(updateContent.encode())
 		except KeyboardInterrupt:
