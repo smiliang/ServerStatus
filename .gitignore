@@ -1,2 +1,6 @@
 default.sublime-workspace
 *DS_Store*
+build/
+__pycache__/
+*.py[cod]
+chatId

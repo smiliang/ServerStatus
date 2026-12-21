@@ -1,11 +1,11 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.15...4.0)
 project(sergate C CXX)
 
-set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT MSVC)
-    add_compile_options(-Wall -O2)
+    add_compile_options(-Wall -Wextra -O2)
 endif()
 
 set(Boost_USE_MULTITHREADED ON)

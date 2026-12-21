@@ -6,6 +6,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
+#include <stdint.h>
 
 #include "system.h"
 
@@ -159,19 +160,27 @@ typedef struct MEMTAIL
 static struct MEMHEADER *first = 0;
 static const int MEM_GUARD_VAL = 0xbaadc0de;
 
+/* The guard tail must stay aligned for `int` access; the user size may not be. */
+static MEMTAIL *MemTailFor(MEMHEADER *header)
+{
+	uintptr_t Addr = (uintptr_t)((char *)(header + 1) + header->size);
+	uintptr_t Aligned = (Addr + sizeof(int) - 1) & ~(uintptr_t)(sizeof(int) - 1);
+	return (MEMTAIL *)Aligned;
+}
+
 void *mem_alloc_debug(const char *filename, int line, unsigned size, unsigned alignment)
 {
 	/* TODO: fix alignment */
 	/* TODO: add debugging */
 	MEMTAIL *tail;
-	MEMHEADER *header = (struct MEMHEADER *)malloc(size+sizeof(MEMHEADER)+sizeof(MEMTAIL));
+	MEMHEADER *header = (struct MEMHEADER *)malloc(size + sizeof(MEMHEADER) + sizeof(MEMTAIL) + sizeof(int));
 	dbg_assert(header != 0, "mem_alloc failure");
 	if(!header)
 		return NULL;
-	tail = (struct MEMTAIL *)(((char*)(header+1))+size);
 	header->size = size;
 	header->filename = filename;
 	header->line = line;
+	tail = MemTailFor(header);
 
 	memory_stats.allocated += header->size;
 	memory_stats.total_allocations++;
@@ -194,7 +203,7 @@ void mem_free(void *p)
 	if(p)
 	{
 		MEMHEADER *header = (MEMHEADER *)p - 1;
-		MEMTAIL *tail = (MEMTAIL *)(((char*)(header+1))+header->size);
+		MEMTAIL *tail = MemTailFor(header);
 
 		if(tail->guard != MEM_GUARD_VAL)
 			dbg_msg("mem", "!! %p", p);

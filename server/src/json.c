@@ -361,7 +361,8 @@ json_value * json_parse_ex (json_settings * settings,
                   case json_object:
 
                      if (state.first_pass)
-                        (*(json_char **) &top->u.object.values) += string_length + 1;
+                        /* first pass: object.values doubles as a byte counter */
+                        (*(unsigned long *) &top->u.object.values) += string_length + 1;
                      else
                      {  
                         top->u.object.values [top->u.object.length].name

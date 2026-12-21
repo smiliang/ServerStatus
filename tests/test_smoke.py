@@ -17,7 +17,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("SERGATE_BIN", REPO_ROOT / "build" / "sergate"))
 CONFIG = """{"servers": [
     {"username": "s01", "name": "Test", "type": "VPS", "host": "h1", "location": "X", "password": "pw-one"},
-    {"disabled": true, "username": "hidden", "name": "Hidden", "type": "T", "host": "h", "location": "L", "password": "pw-hidden"}
+    {"disabled": true, "username": "hidden", "name": "Hidden", "type": "T", "host": "h", "location": "L", "password": "pw-hidden"},
+    {"username": "hashed", "name": "Hashed", "type": "T", "host": "h", "location": "L", "password": "$sha256$00000000000000000000000000000000$9b4f51361b770c79f3ab2dc8b3029961a589e2497fa9a1fc0d5a94bf3264c05f"}
 ]}
 """
 UPDATE = json.dumps({
@@ -115,6 +116,18 @@ class SmokeTest(unittest.TestCase):
                     pass
                 time.sleep(0.1)
             self.fail("stats.json did not contain the update")
+        finally:
+            sock.close()
+
+    def test_hashed_password_authenticates(self):
+        sock = self.connect()
+        try:
+            self.assertIn(b"Authentication successful", self.auth(sock, "hashed", "pw-hash"))
+        finally:
+            sock.close()
+        sock = self.connect()
+        try:
+            self.assertNotIn(b"Authentication successful", self.auth(sock, "hashed", "wrong"))
         finally:
             sock.close()
 
