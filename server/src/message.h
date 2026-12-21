@@ -2,6 +2,7 @@
 #define MESSAGE_H
 
 #include <stdint.h>
+#include <atomic>
 #include <tgbot/tgbot.h>
 
 enum
@@ -39,6 +40,7 @@ private:
         
     void genMsg();
 public:
+    ClientObserver();
     char m_aMsg[128];
     void setUsername(char *username);
     void setConnected(bool connected);
@@ -55,11 +57,14 @@ class MessageBot
 {
 private:
     TgBot::Bot *m_bot;
-    int64_t m_chatId;
+    std::atomic<int64_t> m_chatId;
+    std::atomic<bool> m_Stop;
     bool setChatId(int64_t chatId);
     void readChatId();
     
 public:
+    MessageBot();
+    void Stop() { m_Stop.store(true); }
     void startBot();
     void sendMessage(char *msg);
 };

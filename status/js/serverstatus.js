@@ -136,16 +136,16 @@ function uptime() {
 			}
 
 			// Name
-			TableRow.children["name"].innerHTML = result.servers[i].name;
+			TableRow.children["name"].textContent = result.servers[i].name;
 
 			// Type
-			TableRow.children["type"].innerHTML = result.servers[i].type;
+			TableRow.children["type"].textContent = result.servers[i].type;
 
 			// Host
-			TableRow.children["host"].innerHTML = result.servers[i].host;
+			TableRow.children["host"].textContent = result.servers[i].host;
 
 			// Location
-			TableRow.children["location"].innerHTML = result.servers[i].location;
+			TableRow.children["location"].textContent = result.servers[i].location;
 			if (!result.servers[i].online4 && !result.servers[i].online6) {
 				if (server_status[i]) {
 					TableRow.children["uptime"].innerHTML = "–";
@@ -175,13 +175,13 @@ function uptime() {
 				}
 
 				// Uptime
-				TableRow.children["uptime"].innerHTML = result.servers[i].uptime;
+				TableRow.children["uptime"].textContent = result.servers[i].uptime;
 
 				// Load
 				if(result.servers[i].load == -1) {
 					TableRow.children["load"].innerHTML = "–";
 				} else {
-					TableRow.children["load"].innerHTML = result.servers[i].load.toFixed(2);
+					TableRow.children["load"].textContent = result.servers[i].load.toFixed(2);
 				}
 
 				// Network
@@ -199,7 +199,7 @@ function uptime() {
 					netstr += (result.servers[i].network_tx/1000).toFixed(0) + "K";
 				else
 					netstr += (result.servers[i].network_tx/1000/1000).toFixed(1) + "M";
-				TableRow.children["network"].innerHTML = netstr;
+				TableRow.children["network"].textContent = netstr;
 
 				// Traffic
 				var trafficstr = "";
@@ -224,10 +224,10 @@ function uptime() {
 					trafficstr += (result.servers[i].network_out/1024/1024/1024).toFixed(2) + "G";
 				else
 					trafficstr += (result.servers[i].network_out/1024/1024/1024/1024).toFixed(3) + "T";
-				TableRow.children["traffic"].innerHTML = trafficstr;
+				TableRow.children["traffic"].textContent = trafficstr;
 
 				// Traffic reset Day
-				TableRow.children["traffic_rst_day"].innerHTML = result.servers[i].traffic_rst_day.toFixed(0);
+				TableRow.children["traffic_rst_day"].textContent = result.servers[i].traffic_rst_day.toFixed(0);
 
 				// CPU
 				if (result.servers[i].cpu >= 90)
@@ -237,7 +237,7 @@ function uptime() {
 				else
 					TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-success";
 				TableRow.children["cpu"].children[0].children[0].style.width = result.servers[i].cpu + "%";
-				TableRow.children["cpu"].children[0].children[0].innerHTML = result.servers[i].cpu + "%";
+				TableRow.children["cpu"].children[0].children[0].textContent = result.servers[i].cpu + "%";
 
 				// Memory
 				var Mem = ((result.servers[i].memory_used/result.servers[i].memory_total)*100.0).toFixed(0);
@@ -248,10 +248,10 @@ function uptime() {
 				else
 					TableRow.children["memory"].children[0].children[0].className = "progress-bar progress-bar-success";
 				TableRow.children["memory"].children[0].children[0].style.width = Mem + "%";
-				TableRow.children["memory"].children[0].children[0].innerHTML = Mem + "%";
-				ExpandRow[0].children["expand_mem"].innerHTML = "Memory: " + bytesToSize(result.servers[i].memory_used*1024, 2) + " / " + bytesToSize(result.servers[i].memory_total*1024, 2);
+				TableRow.children["memory"].children[0].children[0].textContent = Mem + "%";
+				ExpandRow[0].children["expand_mem"].textContent = "Memory: " + bytesToSize(result.servers[i].memory_used*1024, 2) + " / " + bytesToSize(result.servers[i].memory_total*1024, 2);
 				// Swap
-				ExpandRow[0].children["expand_swap"].innerHTML = "Swap: " + bytesToSize(result.servers[i].swap_used*1024, 2) + " / " + bytesToSize(result.servers[i].swap_total*1024, 2);
+				ExpandRow[0].children["expand_swap"].textContent = "Swap: " + bytesToSize(result.servers[i].swap_used*1024, 2) + " / " + bytesToSize(result.servers[i].swap_total*1024, 2);
 
 				// HDD
 				var HDD = ((result.servers[i].hdd_used/result.servers[i].hdd_total)*100.0).toFixed(0);
@@ -262,14 +262,14 @@ function uptime() {
 				else
 					TableRow.children["hdd"].children[0].children[0].className = "progress-bar progress-bar-success";
 				TableRow.children["hdd"].children[0].children[0].style.width = HDD + "%";
-				TableRow.children["hdd"].children[0].children[0].innerHTML = HDD + "%";
-				ExpandRow[0].children["expand_hdd"].innerHTML = "Disk: " + bytesToSize(result.servers[i].hdd_used*1024*1024, 2) + " / " + bytesToSize(result.servers[i].hdd_total*1024*1024, 2);
+				TableRow.children["hdd"].children[0].children[0].textContent = HDD + "%";
+				ExpandRow[0].children["expand_hdd"].textContent = "Disk: " + bytesToSize(result.servers[i].hdd_used*1024*1024, 2) + " / " + bytesToSize(result.servers[i].hdd_total*1024*1024, 2);
 
 				// Custom
 				if (result.servers[i].custom) {
-					ExpandRow[0].children["expand_custom"].innerHTML = result.servers[i].custom
+					ExpandRow[0].children["expand_custom"].textContent = result.servers[i].custom
 				} else {
-					ExpandRow[0].children["expand_custom"].innerHTML = ""
+					ExpandRow[0].children["expand_custom"].textContent = ""
 				}
 			}
 		};

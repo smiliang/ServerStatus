@@ -2,6 +2,7 @@
 #define MAIN_H
 
 #include <stdint.h>
+#include <mutex>
 #include "server.h"
 #include "message.h"
 
@@ -24,6 +25,7 @@ class CMain
 	CConfig m_Config;
 	CServer m_Server;
     MessageBot m_msgBot;
+	std::recursive_mutex m_ClientsMutex;
 
 	struct CClient
 	{
@@ -73,6 +75,7 @@ class CMain
 		CClient *pClients;
 		CConfig *pConfig;
 		MessageBot *pMsgBot;
+		std::recursive_mutex *pClientsMutex;
 		volatile short m_ReloadRequired;
 	} m_JSONUpdateThreadData;
 
@@ -91,6 +94,7 @@ public:
 	CClient *ClientNet(int ClientNetID);
 	const CConfig *Config() const { return &m_Config; }
 	int ClientNetToClient(int ClientNetID);
+	std::recursive_mutex &ClientsMutex() { return m_ClientsMutex; }
 };
 
 

@@ -95,6 +95,7 @@ void CServer::Update()
 		dbg_assert(m_aClients[ClientID].m_State != CClient::STATE_EMPTY, "Got message from empty slot.");
 		if(m_aClients[ClientID].m_State == CClient::STATE_CONNECTED)
 		{
+			std::lock_guard<std::recursive_mutex> Lock(Main()->ClientsMutex());
 			int ID = -1;
 			char aUsername[128] = {0};
 			char aPassword[128] = {0};

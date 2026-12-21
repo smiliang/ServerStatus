@@ -10,6 +10,11 @@ const char* c_chatPasswd = "PLACE YOUR PASSWD HERE";
 const int offlineMsgDelay = 120;
 const int msgInterval = 300;
 
+ClientObserver::ClientObserver()
+{
+    mem_zero(this, sizeof(*this));
+}
+
 void ClientObserver::setUsername(char *username)
 {
     str_copy(m_aUsername, username, sizeof(m_aUsername));
@@ -208,9 +213,14 @@ void ClientObserver::resetMsg()
     memset(m_aMsg, 0, sizeof(m_aMsg));
 }
 
+MessageBot::MessageBot()
+    : m_bot(0), m_chatId(0), m_Stop(false)
+{
+}
+
 bool MessageBot::setChatId(int64_t chatId)
 {
-    m_chatId = chatId;
+    m_chatId.store(chatId);
     
     constexpr const char *chatIdFileName = "chatId";
     IOHANDLE file = io_open(chatIdFileName, IOFLAG_WRITE);
@@ -219,7 +229,7 @@ bool MessageBot::setChatId(int64_t chatId)
     }
     char aBuff[16];
     str_format(aBuff, sizeof(aBuff), "%" PRId64 "", chatId);
-    io_write(file, aBuff, sizeof(aBuff));
+    io_write(file, aBuff, str_length(aBuff));
     io_flush(file);
     io_close(file);
     return true;
@@ -234,17 +244,27 @@ void MessageBot::readChatId()
         return;
     }
     int fileSize = (int)io_length(file);
+    if(fileSize <= 0)
+    {
+        io_close(file);
+        return;
+    }
     char *pFileData = (char *)malloc(fileSize + 1);
+    if(!pFileData)
+    {
+        io_close(file);
+        return;
+    }
     io_read(file, pFileData, fileSize);
     pFileData[fileSize] = 0;
     io_close(file);
     
-    int64_t i;
-    char c ;
+    int64_t i = 0;
+    char c = 0;
     int scanned = sscanf(pFileData, "%" SCNd64 "%c", &i, &c);
     if (scanned == 1 && i > 0)
     {
-        m_chatId = i;
+        m_chatId.store(i);
         dbg_msg("Bot", "readChatId suc.");
     }
     else
@@ -278,27 +298,18 @@ void MessageBot::startBot()
                 return;
             }
         }
-        if (m_chatId > 0 && message->chat->id == m_chatId) {
-            m_bot->getApi().sendMessage(m_chatId, "The Connection is alive.");
+        int64_t ChatId = m_chatId.load();
+        if (ChatId > 0 && message->chat->id == ChatId) {
+            m_bot->getApi().sendMessage(ChatId, "The Connection is alive.");
         } else {
             m_bot->getApi().sendMessage(message->chat->id, "The bot is alive.");
         }
     });
     
-    signal(SIGINT, [](int s) {
-        dbg_msg("Bot", "SIGINT got %d\n", s);
-        exit(0);
-    });
-    
-    signal(SIGTERM, [](int s) {
-        dbg_msg("Bot", "SIGINT got %d\n", s);
-        exit(0);
-    });
-
     try {
         dbg_msg("Bot username: %s\n", m_bot->getApi().getMe()->username.c_str());
         TgBot::TgLongPoll longPoll(*m_bot);
-        while (true) {
+        while (!m_Stop.load()) {
             dbg_msg("Bot", "Long poll started \n");
             longPoll.start();
         }
@@ -309,9 +320,14 @@ void MessageBot::startBot()
 
 void MessageBot::sendMessage(char *msg)
 {
-    if (m_chatId < 1) {
+    int64_t ChatId = m_chatId.load();
+    if (!m_bot || ChatId < 1) {
         dbg_msg("Bot", "chatId not exist, msg discard %s", msg);
         return;
     }
-    m_bot->getApi().sendMessage(m_chatId, std::string(msg));
+    try {
+        m_bot->getApi().sendMessage(ChatId, std::string(msg));
+    } catch (TgBot::TgException& e) {
+        dbg_msg("Bot", "sendMessage error: %s", e.what());
+    }
 }
