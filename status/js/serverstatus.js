@@ -91,9 +91,9 @@ function uptime() {
 			if(i%2) hack="odd"; else hack="even";
 			if (!TableRow.length) {
 				$("#servers").append(
-					"<tr id=\"r" + i + "\" data-toggle=\"collapse\" data-target=\"#rt" + i + "\" class=\"accordion-toggle " + hack + "\">" +
-						"<td id=\"online4\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-warning\"><small>Loading</small></div></div></td>" +
-						"<td id=\"online6\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-warning\"><small>Loading</small></div></div></td>" +
+					"<tr id=\"r" + i + "\" data-bs-toggle=\"collapse\" data-bs-target=\"#rt" + i + "\" class=\"accordion-toggle " + hack + "\">" +
+						"<td id=\"online4\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar bg-warning\"><small>Loading</small></div></div></td>" +
+						"<td id=\"online6\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar bg-warning\"><small>Loading</small></div></div></td>" +
 						"<td id=\"name\">Loading...</td>" +
 						"<td id=\"type\">Loading...</td>" +
 						"<td id=\"host\">Loading...</td>" +
@@ -103,9 +103,9 @@ function uptime() {
 						"<td id=\"network\">Loading...</td>" +
 						"<td id=\"traffic\">Loading...</td>" +
 						"<td id=\"traffic_rst_day\">Loading...</td>" +
-						"<td id=\"cpu\"><div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-warning\"><small>Loading...</small></div></div></td>" +
-						"<td id=\"memory\"><div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-warning\"><small>Loading...</small></div></div></td>" +
-						"<td id=\"hdd\"><div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-warning\"><small>Loading...</small></div></div></td>" +
+						"<td id=\"cpu\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-warning\"><small>Loading...</small></div></div></td>" +
+						"<td id=\"memory\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-warning\"><small>Loading...</small></div></div></td>" +
+						"<td id=\"hdd\"><div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-warning\"><small>Loading...</small></div></div></td>" +
 					"</tr>" +
 					"<tr class=\"expandRow " + hack + "\"><td colspan=\"12\"><div class=\"accordian-body collapse\" id=\"rt" + i + "\">" +
 						"<div id=\"expand_mem\">Loading...</div>" +
@@ -120,25 +120,25 @@ function uptime() {
 			}
 			TableRow = TableRow[0];
 			if(error) {
-				TableRow.setAttribute("data-target", "#rt" + i);
+				TableRow.setAttribute("data-bs-target", "#rt" + i);
 				server_status[i] = true;
 			}
 
 			// Online4
 			if (result.servers[i].online4) {
-				TableRow.children["online4"].children[0].children[0].className = "progress-bar progress-bar-success";
+				TableRow.children["online4"].children[0].children[0].className = "progress-bar bg-success";
 				TableRow.children["online4"].children[0].children[0].innerHTML = "<small>Up</small>";
 			} else {
-				TableRow.children["online4"].children[0].children[0].className = "progress-bar progress-bar-danger";
+				TableRow.children["online4"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["online4"].children[0].children[0].innerHTML = "<small>Down</small>";
 			}
 
 			// Online6
 			if (result.servers[i].online6) {
-				TableRow.children["online6"].children[0].children[0].className = "progress-bar progress-bar-success";
+				TableRow.children["online6"].children[0].children[0].className = "progress-bar bg-success";
 				TableRow.children["online6"].children[0].children[0].innerHTML = "<small>Up</small>";
 			} else {
-				TableRow.children["online6"].children[0].children[0].className = "progress-bar progress-bar-danger";
+				TableRow.children["online6"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["online6"].children[0].children[0].innerHTML = "<small>Down</small>";
 			}
 
@@ -160,24 +160,24 @@ function uptime() {
 					TableRow.children["network"].innerHTML = "–";
 					TableRow.children["traffic"].innerHTML = "–";
 					TableRow.children["traffic_rst_day"].innerHTML = "–"
-					TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-danger";
+					TableRow.children["cpu"].children[0].children[0].className = "progress-bar bg-danger";
 					TableRow.children["cpu"].children[0].children[0].style.width = "100%";
 					TableRow.children["cpu"].children[0].children[0].innerHTML = "<small>Down</small>";
-					TableRow.children["memory"].children[0].children[0].className = "progress-bar progress-bar-danger";
+					TableRow.children["memory"].children[0].children[0].className = "progress-bar bg-danger";
 					TableRow.children["memory"].children[0].children[0].style.width = "100%";
 					TableRow.children["memory"].children[0].children[0].innerHTML = "<small>Down</small>";
-					TableRow.children["hdd"].children[0].children[0].className = "progress-bar progress-bar-danger";
+					TableRow.children["hdd"].children[0].children[0].className = "progress-bar bg-danger";
 					TableRow.children["hdd"].children[0].children[0].style.width = "100%";
 					TableRow.children["hdd"].children[0].children[0].innerHTML = "<small>Down</small>";
-					if(ExpandRow.hasClass("in")) {
-						ExpandRow.collapse("hide");
+					if(ExpandRow.hasClass("show")) {
+						bootstrap.Collapse.getOrCreateInstance(ExpandRow[0]).hide();
 					}
-					TableRow.setAttribute("data-target", "");
+					TableRow.setAttribute("data-bs-target", "");
 					server_status[i] = false;
 				}
 			} else {
 				if (!server_status[i]) {
-					TableRow.setAttribute("data-target", "#rt" + i);
+					TableRow.setAttribute("data-bs-target", "#rt" + i);
 					server_status[i] = true;
 				}
 
@@ -238,22 +238,22 @@ function uptime() {
 
 				// CPU
 				if (result.servers[i].cpu >= 90)
-					TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-danger";
+					TableRow.children["cpu"].children[0].children[0].className = "progress-bar bg-danger";
 				else if (result.servers[i].cpu >= 80)
-					TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-warning";
+					TableRow.children["cpu"].children[0].children[0].className = "progress-bar bg-warning";
 				else
-					TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-success";
+					TableRow.children["cpu"].children[0].children[0].className = "progress-bar bg-success";
 				TableRow.children["cpu"].children[0].children[0].style.width = result.servers[i].cpu + "%";
 				TableRow.children["cpu"].children[0].children[0].textContent = result.servers[i].cpu + "%";
 
 				// Memory
 				var Mem = ((result.servers[i].memory_used/result.servers[i].memory_total)*100.0).toFixed(0);
 				if (Mem >= 90)
-					TableRow.children["memory"].children[0].children[0].className = "progress-bar progress-bar-danger";
+					TableRow.children["memory"].children[0].children[0].className = "progress-bar bg-danger";
 				else if (Mem >= 80)
-					TableRow.children["memory"].children[0].children[0].className = "progress-bar progress-bar-warning";
+					TableRow.children["memory"].children[0].children[0].className = "progress-bar bg-warning";
 				else
-					TableRow.children["memory"].children[0].children[0].className = "progress-bar progress-bar-success";
+					TableRow.children["memory"].children[0].children[0].className = "progress-bar bg-success";
 				TableRow.children["memory"].children[0].children[0].style.width = Mem + "%";
 				TableRow.children["memory"].children[0].children[0].textContent = Mem + "%";
 				ExpandRow[0].children["expand_mem"].textContent = "Memory: " + bytesToSize(result.servers[i].memory_used*1024, 2) + " / " + bytesToSize(result.servers[i].memory_total*1024, 2);
@@ -263,11 +263,11 @@ function uptime() {
 				// HDD
 				var HDD = ((result.servers[i].hdd_used/result.servers[i].hdd_total)*100.0).toFixed(0);
 				if (HDD >= 90)
-					TableRow.children["hdd"].children[0].children[0].className = "progress-bar progress-bar-danger";
+					TableRow.children["hdd"].children[0].children[0].className = "progress-bar bg-danger";
 				else if (HDD >= 80)
-					TableRow.children["hdd"].children[0].children[0].className = "progress-bar progress-bar-warning";
+					TableRow.children["hdd"].children[0].children[0].className = "progress-bar bg-warning";
 				else
-					TableRow.children["hdd"].children[0].children[0].className = "progress-bar progress-bar-success";
+					TableRow.children["hdd"].children[0].children[0].className = "progress-bar bg-success";
 				TableRow.children["hdd"].children[0].children[0].style.width = HDD + "%";
 				TableRow.children["hdd"].children[0].children[0].textContent = HDD + "%";
 				ExpandRow[0].children["expand_hdd"].textContent = "Disk: " + bytesToSize(result.servers[i].hdd_used*1024*1024, 2) + " / " + bytesToSize(result.servers[i].hdd_total*1024*1024, 2);
@@ -289,27 +289,27 @@ function uptime() {
 			$("#servers > tr.accordion-toggle").each(function(i) {
 				var TableRow = $("#servers tr#r" + i)[0];
 				var ExpandRow = $("#servers #rt" + i);
-				TableRow.children["online4"].children[0].children[0].className = "progress-bar progress-bar-error";
+				TableRow.children["online4"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["online4"].children[0].children[0].innerHTML = "<small>Error</small>";
-				TableRow.children["online6"].children[0].children[0].className = "progress-bar progress-bar-error";
+				TableRow.children["online6"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["online6"].children[0].children[0].innerHTML = "<small>Error</small>";
-				TableRow.children["uptime"].innerHTML = "<div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-error\"><small>Error</small></div></div>";
-				TableRow.children["load"].innerHTML = "<div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-error\"><small>Error</small></div></div>";
-				TableRow.children["network"].innerHTML = "<div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-error\"><small>Error</small></div></div>";
-				TableRow.children["traffic"].innerHTML = "<div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-error\"><small>Error</small></div></div>";				TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-error";
-				TableRow.children["traffic_rst_day"].innerHTML = "<div class=\"progress progress-striped active\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-error\"><small>Error</small></div></div>";				TableRow.children["cpu"].children[0].children[0].className = "progress-bar progress-bar-error";
+				TableRow.children["uptime"].innerHTML = "<div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-danger\"><small>Error</small></div></div>";
+				TableRow.children["load"].innerHTML = "<div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-danger\"><small>Error</small></div></div>";
+				TableRow.children["network"].innerHTML = "<div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-danger\"><small>Error</small></div></div>";
+				TableRow.children["traffic"].innerHTML = "<div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-danger\"><small>Error</small></div></div>";				TableRow.children["cpu"].children[0].children[0].className = "progress-bar bg-danger";
+				TableRow.children["traffic_rst_day"].innerHTML = "<div class=\"progress\"><div style=\"width: 100%;\" class=\"progress-bar progress-bar-striped progress-bar-animated bg-danger\"><small>Error</small></div></div>";				TableRow.children["cpu"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["cpu"].children[0].children[0].style.width = "100%";
 				TableRow.children["cpu"].children[0].children[0].innerHTML = "<small>Error</small>";
-				TableRow.children["memory"].children[0].children[0].className = "progress-bar progress-bar-error";
+				TableRow.children["memory"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["memory"].children[0].children[0].style.width = "100%";
 				TableRow.children["memory"].children[0].children[0].innerHTML = "<small>Error</small>";
-				TableRow.children["hdd"].children[0].children[0].className = "progress-bar progress-bar-error";
+				TableRow.children["hdd"].children[0].children[0].className = "progress-bar bg-danger";
 				TableRow.children["hdd"].children[0].children[0].style.width = "100%";
 				TableRow.children["hdd"].children[0].children[0].innerHTML = "<small>Error</small>";
-				if(ExpandRow.hasClass("in")) {
-					ExpandRow.collapse("hide");
+				if(ExpandRow.hasClass("show")) {
+					bootstrap.Collapse.getOrCreateInstance(ExpandRow[0]).hide();
 				}
-				TableRow.setAttribute("data-target", "");
+				TableRow.setAttribute("data-bs-target", "");
 				server_status[i] = false;
 			});
 		}
