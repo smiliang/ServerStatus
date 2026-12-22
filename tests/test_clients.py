@@ -33,10 +33,36 @@ class ClientPyCpuTest(unittest.TestCase):
         cls.client = load_client("client")
 
     def test_cpu_uses_idle_not_iowait(self):
-        # get_time() returns [nice, system, idle, iowait]
-        samples = iter([[0, 0, 0, 0], [10, 10, 80, 0]])
+        # get_time() returns [user, nice, system, idle, iowait, ...]
+        samples = iter([[0] * 10, [10, 0, 10, 80, 0, 0, 0, 0, 0, 0]])
         with patch.object(self.client, "get_time", side_effect=lambda: next(samples)):
             self.assertEqual(self.client.get_cpu(), 20.0)
+
+    def test_cpu_counts_user_and_iowait_as_busy(self):
+        samples = iter([[0] * 10, [50, 0, 0, 40, 10, 0, 0, 0, 0, 0]])
+        with patch.object(self.client, "get_time", side_effect=lambda: next(samples)):
+            self.assertEqual(self.client.get_cpu(), 60.0)
+
+    def test_get_time_parses_aggregate_cpu_line(self):
+        # The kernel writes two spaces after "cpu"; split(' ')[2:6]
+        # shifted every field by one and dropped user time.
+        from unittest.mock import mock_open
+        with patch("builtins.open", mock_open(read_data="cpu  0 0 8 92 0 0 0 0 0 0\n")):
+            self.assertEqual(self.client.get_time(), [0, 0, 8, 92, 0, 0, 0, 0, 0, 0])
+        with patch("builtins.open", mock_open(read_data="cpu 100 0 8 920 0 0 0 0 0 0\n")):
+            self.assertEqual(self.client.get_time(), [100, 0, 8, 920, 0, 0, 0, 0, 0, 0])
+
+    def test_get_time_unreadable_proc_stat_is_zero(self):
+        with patch("builtins.open", side_effect=OSError("no /proc")):
+            self.assertEqual(self.client.get_time(), [0] * 10)
+
+    def test_cpu_idle_system_via_proc_stat(self):
+        # Reported bug: 8% system / 92% idle was reported as ~92% CPU.
+        from unittest.mock import mock_open
+        handles = [mock_open(read_data="cpu  0 0 8 920 0 0 0 0 0 0\n")(),
+                   mock_open(read_data="cpu  0 0 8 1020 0 0 0 0 0 0\n")()]
+        with patch("builtins.open", side_effect=handles), patch("time.sleep"):
+            self.assertEqual(self.client.get_cpu(), 0.0)
 
     def test_cpu_zero_delta_is_100(self):
         with patch.object(self.client, "get_time", return_value=[0, 0, 0, 0]):

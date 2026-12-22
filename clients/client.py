@@ -164,26 +164,36 @@ def get_load():
 def get_time():
 	try:
 		with open("/proc/stat", "r") as stat_file:
-			return [int(v) for v in stat_file.readline().split(' ')[2:6]]
+			fields = stat_file.readline().split()
+		if fields and fields[0] == "cpu":
+			fields = fields[1:]
+		if not fields:
+			return [0] * 10
+		return [int(v) for v in fields]
 	except (OSError, ValueError, IndexError):
-		return [0, 0, 0, 0]
+		return [0] * 10
 
 def delta_time():
 	x = get_time()
 	time.sleep(INTERVAL)
 	y = get_time()
-	for i in range(len(x)):
+	count = min(len(x), len(y))
+	for i in range(count):
 		y[i] -= x[i]
-	return y
+	return y[:count]
 
 def get_cpu():
 	t = delta_time()
+	if len(t) < 4:
+		return 0.0
 	st = sum(t)
 	if st == 0:
 		st = 1
-	# get_time() returns [nice, system, idle, iowait]; idle is index 2
-	result = 100 - (t[2] * 100.00 / st)
-	return round(result, 0)
+	# get_time() returns [user, nice, system, idle, iowait, irq,
+	# softirq, steal, guest, guest_nice]; idle is index 3. Every
+	# other field (including iowait) counts as busy, as in client.sh.
+	result = 100 - (t[3] * 100.00 / st)
+	return round(max(0.0, min(100.0, result)), 0)
 
 class Traffic:
 	def __init__(self):
