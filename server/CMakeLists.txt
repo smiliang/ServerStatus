@@ -10,7 +10,7 @@ if(NOT MSVC)
     # Newer distro compilers (Ubuntu 25.10+) default to -march=x86-64-v3
     # with IBT/SHSTK, which older CPUs reject with "Illegal instruction".
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
-        add_compile_options(-march=x86-64-baseline -fcf-protection=none)
+        add_compile_options(-march=x86-64 -fcf-protection=none)
     endif()
 endif()
 
