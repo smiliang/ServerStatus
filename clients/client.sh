@@ -2,6 +2,11 @@
 
 # Configuration comes from the environment or an env file -- never from
 # editing this script. Precedence: real environment > env file > defaults.
+# Exception: a USER= line in the env file always wins over the ambient
+# environment. Shells and systemd always export USER as the *login*
+# name, so trusting the ambient value would authenticate as the OS
+# user instead of the sergate user. Set SERVERSTATUS_USER to override
+# the file from the environment.
 # The env file is the first existing of $SERVERSTATUS_ENV, client.env next
 # to this script, or ./client.env. See clients/client.env.example.
 # Only the keys below are read; values may be quoted, an "export" prefix
@@ -34,11 +39,15 @@ load_env_file () {
 			value="${value:1:${#value}-2}"
 		fi
 		case "$key" in
-			SERVER|PORT|USER|PASSWORD|INTERVAL|SSLENABLED|SSLCERTPATH|SSLHOSTNAME|TRAFFIC_RST_DAY)
+			SERVER|PORT|PASSWORD|INTERVAL|SSLENABLED|SSLCERTPATH|SSLHOSTNAME|TRAFFIC_RST_DAY|SERVERSTATUS_USER)
 				# Real environment wins over the file.
 				if [[ -z ${!key+x} ]]; then
 					printf -v "$key" '%s' "$value"
 				fi
+				;;
+			USER)
+				# Env file always wins over ambient USER (see header).
+				printf -v USER '%s' "$value"
 				;;
 		esac
 	done < "$file"
@@ -47,7 +56,9 @@ load_env_file
 
 SERVER="${SERVER:-}"
 PORT="${PORT:-35601}"
-USER="${USER:-}"
+# SERVERSTATUS_USER (env or file) beats the file's USER= and any
+# ambient USER; otherwise the file's USER= or the environment's USER.
+USER="${SERVERSTATUS_USER:-${USER:-}}"
 PASSWORD="${PASSWORD:-}"
 INTERVAL="${INTERVAL:-1}"
 SSLENABLED="${SSLENABLED:-0}"
@@ -59,6 +70,8 @@ if [[ -z $SERVER || -z $USER || -z $PASSWORD ]]; then
 	echo "ServerStatus: SERVER, USER and PASSWORD must be set. Copy clients/client.env.example to client.env next to this script (or set SERVERSTATUS_ENV), or export them in the environment." >&2
 	exit 1
 fi
+
+echo "ServerStatus: connecting to $SERVER:$PORT as $USER (password not shown)" >&2
 
 command_exists () {
 	type "$1" &> /dev/null ;

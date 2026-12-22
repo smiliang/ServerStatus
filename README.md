@@ -71,7 +71,7 @@ Deployment units live in `other/`: `sergate.service` (systemd) and `sergate.init
 
 ## Clients
 
-All three clients are supported and fully interchangeable. Configure them with an env file, never by editing the script: copy `clients/client.env.example` to `client.env` next to the client script and fill in `SERVER`, `PORT`, `USER`, `PASSWORD`, `INTERVAL` (and optionally `SSLENABLED`, `SSLCERTPATH`, `SSLHOSTNAME`, `TRAFFIC_RST_DAY`). The file is found via `$SERVERSTATUS_ENV`, next to the script, or `./client.env`; a real environment variable always wins over the file. `chmod 600 client.env`. Then run the client directly (or via `other/client-setup.sh`, which downloads a pristine client, writes `client.env` for you, and optionally installs an autostart unit).
+All three clients are supported and fully interchangeable. Configure them with an env file, never by editing the script: copy `clients/client.env.example` to `client.env` next to the client script and fill in `SERVER`, `PORT`, `USER`, `PASSWORD`, `INTERVAL` (and optionally `SSLENABLED`, `SSLCERTPATH`, `SSLHOSTNAME`, `TRAFFIC_RST_DAY`). The file is found via `$SERVERSTATUS_ENV`, next to the script, or `./client.env`; a real environment variable always wins over the file, except `USER`, which the file always wins over (shells and systemd export `USER` as the login name, not the sergate user -- use `SERVERSTATUS_USER` to override from the environment). `chmod 600 client.env`. Then run the client directly (or via `other/client-setup.sh`, which downloads a pristine client, writes `client.env` for you, and optionally installs an autostart unit).
 
 - `clients/client.py` — Python 3, Linux (`/proc`-based).
 - `clients/client-psutil.py` — Python 3 + `psutil`, cross-platform.

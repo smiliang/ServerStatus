@@ -5,11 +5,13 @@ The psutil client tests are skipped when psutil is not installed.
 """
 import hashlib
 import importlib.util
+import io
 import os
 import json
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -266,6 +268,52 @@ class ClientEnvFileTest(unittest.TestCase):
             self.assertEqual(module.PORT, 2222)
             self.assertEqual(module.USER, "file-user")  # unset in env: file wins
 
+    def test_env_file_user_wins_over_ambient_login_user(self):
+        # Shells/systemd always export USER as the login name; the
+        # env file's USER must win or the client authenticates as the
+        # OS user and sergate replies "Wrong username and/or password".
+        for name in ("client", "client-psutil"):
+            if name == "client-psutil" and not PSUTIL_AVAILABLE:
+                self.skipTest("psutil not installed")
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                env_file = Path(tmp) / "client.env"
+                env_file.write_text("SERVER=file.test\nUSER=file-user\nPASSWORD=file-pw\n")
+                module = self._load_with_env(name, {
+                    "SERVERSTATUS_ENV": str(env_file), "USER": "root"})
+                self.assertEqual(module.USER, "file-user")
+
+    def test_serverstatus_user_env_wins_over_file_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "client.env"
+            env_file.write_text("SERVER=file.test\nUSER=file-user\nPASSWORD=file-pw\n")
+            module = self._load_with_env("client", {
+                "SERVERSTATUS_ENV": str(env_file), "USER": "root",
+                "SERVERSTATUS_USER": "override-user"})
+            self.assertEqual(module.USER, "override-user")
+
+    def test_serverstatus_user_in_file_wins_over_ambient_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "client.env"
+            env_file.write_text(
+                "SERVER=file.test\nUSER=file-user\n"
+                "SERVERSTATUS_USER=alias-user\nPASSWORD=file-pw\n")
+            module = self._load_with_env("client", {
+                "SERVERSTATUS_ENV": str(env_file), "USER": "root"})
+            self.assertEqual(module.USER, "alias-user")
+
+    def test_log_writes_to_stderr(self):
+        # Regression: log() was syslog-only when syslog was importable,
+        # so foreground runs looked hung. stderr must always get it.
+        for name in ("client", "client-psutil"):
+            if name == "client-psutil" and not PSUTIL_AVAILABLE:
+                self.skipTest("psutil not installed")
+            with self.subTest(name=name):
+                module = self._load_with_env(name, {})
+                captured = io.StringIO()
+                with redirect_stderr(captured):
+                    module.log("ServerStatus hello-test")
+                self.assertIn("ServerStatus hello-test", captured.getvalue())
+
     def test_defaults_without_env_file(self):
         module = self._load_with_env("client", {})
         self.assertEqual(module.SERVER, "")
@@ -287,6 +335,26 @@ class ClientEnvFileTest(unittest.TestCase):
                                          "SERVERSTATUS_ENV": str(empty_env)})
         self.assertEqual(result.returncode, 1)
         self.assertIn("SERVER, USER and PASSWORD", result.stderr)
+
+    def test_bash_client_env_file_user_wins_over_ambient(self):
+        # Same ambient-USER regression as the Python clients: the
+        # diagnostic must name the env file's user, not the login name.
+        # The client either retries (netcat present) or exits for
+        # missing netcat; both happen after the diagnostic.
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "client.env"
+            env_file.write_text("SERVER=127.0.0.1\nPORT=9\nUSER=file-user\nPASSWORD=file-pw\n")
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                   "SERVERSTATUS_ENV": str(env_file), "USER": "root"}
+            try:
+                result = subprocess.run(["bash", str(REPO_ROOT / "clients" / "client.sh")],
+                                        capture_output=True, text=True, env=env, timeout=4)
+                output = result.stdout + result.stderr
+            except subprocess.TimeoutExpired as exc:
+                output = ((exc.stdout or b"").decode(errors="replace")
+                          + (exc.stderr or b"").decode(errors="replace"))
+        self.assertIn("connecting to 127.0.0.1:9 as file-user", output)
+        self.assertNotIn("as root", output)
 
     def test_bash_client_explicit_missing_env_file_is_an_error(self):
         result = subprocess.run(["bash", str(REPO_ROOT / "clients" / "client.sh")],

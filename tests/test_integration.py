@@ -211,6 +211,30 @@ def test_proc_client_against_live_server(live_server, tmp_path):
     assert_sane_entry(entry)
 
 
+@skipif(not IS_LINUX or not HAS_PROC, reason="client.py reads /proc")
+def test_proc_client_wrong_password_exits_instead_of_retrying(live_server, tmp_path):
+    # Regression: an ambient USER (login name) used to override the
+    # env file's USER, so the client looped on "Wrong username and/or
+    # password" every 3s -- fast enough for sergate to ban 127.0.0.1.
+    # With the file's user used, a genuinely wrong password must exit
+    # promptly with a diagnostic naming that user (never the password).
+    script = patch_python_client(
+        REPO_ROOT / "clients" / "client.py",
+        tmp_path / "client-live.py", live_server, "proc")
+    # Override only the password; keep the file's correct username.
+    values = _client_env_values(live_server, "proc", PASSWORD="not-the-password")
+    write_client_env(tmp_path / "client.env", values)
+    env = _client_env_for(script)
+    env["USER"] = "root"  # ambient login name must not win over the file
+    result = subprocess.run([sys.executable, str(script)], capture_output=True,
+                            text=True, env=env, timeout=15)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Auth Error" in result.stderr
+    assert f"user {live_server['users']['proc']['username']!r}" in result.stderr
+    assert "not-the-password" not in result.stderr
+    assert "as root" not in result.stderr
+
+
 @skipif(not IS_LINUX, reason="client.sh reads /proc")
 @skipif(not HAS_NETCAT, reason="no nc/netcat/ncat/nc.openbsd in PATH")
 def test_bash_client_against_live_server(live_server, tmp_path):

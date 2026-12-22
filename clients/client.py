@@ -10,11 +10,18 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import time
 from datetime import date
 
 # Configuration comes from the environment or an env file -- never from
 # editing this script. Precedence: real environment > env file > defaults.
+# Exception: a USER= line in the env file always wins over the ambient
+# environment. Shells and systemd always export USER as the *login*
+# name, so trusting the ambient value would authenticate as the OS
+# user instead of the sergate user (the reported "Wrong username and/or
+# password" loop). Set SERVERSTATUS_USER to override the file from the
+# environment.
 # The env file is the first existing of $SERVERSTATUS_ENV, client.env next
 # to this script, or ./client.env. See clients/client.env.example.
 # Only the keys below are read; values may be quoted, an "export" prefix
@@ -57,7 +64,9 @@ def load_env():
 			if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key.strip()):
 				continue
 			key = key.strip()
-			if key not in os.environ:  # real environment wins over the file
+			# USER from the file always wins (see header); for every
+			# other key a real environment variable wins over the file.
+			if key == "USER" or key not in os.environ:
 				os.environ[key] = _parse_env_value(value)
 		return  # first existing env file wins
 
@@ -73,7 +82,10 @@ load_env()
 
 SERVER = os.environ.get("SERVER", "")
 PORT = _env_int("PORT", 35601)
-USER = os.environ.get("USER", "")
+# SERVERSTATUS_USER (env or file) beats both the file's USER= and any
+# ambient USER; otherwise the file's USER= (which load_env() applied
+# over the ambient value) or, with no env file, the environment's USER.
+USER = os.environ.get("SERVERSTATUS_USER") or os.environ.get("USER", "")
 PASSWORD = os.environ.get("PASSWORD", "")
 INTERVAL = _env_int("INTERVAL", 1)  # Update interval
 SSLENABLED = _env_int("SSLENABLED", 0)
@@ -83,18 +95,22 @@ TRAFFIC_RST_DAY = _env_int("TRAFFIC_RST_DAY", 1)
 
 
 try:
-	import syslog
-	_LOG_ERR = syslog.LOG_ERR
-	_LOG_WARNING = syslog.LOG_WARNING
-
-	def log(msg, level=_LOG_ERR):
-		syslog.syslog(level, msg)
+	import syslog as _syslog
 except ImportError:
-	_LOG_ERR = 3
-	_LOG_WARNING = 4
+	_syslog = None
+_LOG_ERR = _syslog.LOG_ERR if _syslog is not None else 3
+_LOG_WARNING = _syslog.LOG_WARNING if _syslog is not None else 4
 
-	def log(msg, level=_LOG_ERR):
-		print(msg, flush=True)
+def log(msg, level=_LOG_ERR):
+	# Always write to stderr so a foreground run is visible; also send
+	# to syslog when available so systemd/journal captures it.
+	# (Previously syslog-only, so terminal runs appeared to hang.)
+	print(msg, file=sys.stderr, flush=True)
+	if _syslog is not None:
+		try:
+			_syslog.syslog(level, msg)
+		except Exception:
+			pass
 
 
 g_vnstat_dumpdb = True
@@ -343,10 +359,11 @@ if __name__ == '__main__':
 		raise SystemExit(1)
 	socket.setdefaulttimeout(30)
 	testVnstatDumpDb()
+	log(f"ServerStatus: connecting to {SERVER}:{PORT} as {USER} (password not shown)")
 	while True:
 		s = None
 		try:
-			log("ServerStatus Connecting...")
+			log(f"ServerStatus Connecting to {SERVER}:{PORT} as {USER}...")
 			s = connect_server()
 			response = recv_data(s)
 			if response.find("Authentication required") > -1:
@@ -354,11 +371,23 @@ if __name__ == '__main__':
 				s.send(auth.encode())
 				response = recv_data(s)
 				if response.find("Authentication successful") < 0:
-					log(f"ServerStatus Auth Error: {response}", _LOG_ERR)
-					raise socket.error
+					if response.find("Only one connection per user allowed") > -1:
+						# Another instance is still live; retry, do not
+						# treat this as a credentials error.
+						log(f"ServerStatus: {response.strip()}", _LOG_ERR)
+						raise OSError(response.strip())
+					# Bad credentials will not fix themselves by
+					# retrying every few seconds -- and the server
+					# bans the source after a few failed attempts.
+					# Exit so the failure is visible and fixable;
+					# a unit with Restart=always will retry it.
+					log(f"ServerStatus Auth Error for user {USER!r} at {SERVER}:{PORT}: {response.strip()} -- check USER/PASSWORD in client.env match sergate's config.json", _LOG_ERR)
+					if s is not None:
+						s.close()
+					raise SystemExit(1)
 			else:
 				log(f"ServerStatus Server Response Error: {response}", _LOG_ERR)
-				raise socket.error
+				raise OSError(f"unexpected server response: {response!r}")
 			log(f"ServerStatus connected. {response}")
 			if response.find("IPv4") == -1 and response.find("IPv6") == -1:
 				response = recv_data(s)
@@ -371,7 +400,7 @@ if __name__ == '__main__':
 				check_ip = 4
 			else:
 				log(f"ServerStatus check ip info error: {response}", _LOG_ERR)
-				raise socket.error
+				raise OSError(f"check ip info error: {response!r}")
 			traffic = Traffic()
 			traffic.get()
 			while True:
@@ -406,14 +435,24 @@ if __name__ == '__main__':
 				updateContent = "update " + json.dumps(array) + "\n"
 				s.send(updateContent.encode())
 		except KeyboardInterrupt:
-			raise
-		except socket.error:
-			log("ServerStatus Disconnected...", _LOG_ERR)
+			# Ctrl-C: exit quietly instead of re-raising a traceback
+			# chained to whatever was being retried.
 			if s is not None:
 				s.close()
-			time.sleep(3)
-		except Exception as e:
-			log(f"ServerStatus Caught Exception: {e}", _LOG_ERR)
+			break
+		except socket.error as exc:
+			log(f"ServerStatus Disconnected: {exc}", _LOG_ERR)
 			if s is not None:
 				s.close()
-			time.sleep(3)
+			try:
+				time.sleep(3)
+			except KeyboardInterrupt:
+				break
+		except Exception as exc:
+			log(f"ServerStatus Caught Exception: {exc}", _LOG_ERR)
+			if s is not None:
+				s.close()
+			try:
+				time.sleep(3)
+			except KeyboardInterrupt:
+				break
