@@ -5,8 +5,10 @@ The psutil client tests are skipped when psutil is not installed.
 """
 import hashlib
 import importlib.util
+import os
 import json
 import subprocess
+import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
@@ -217,3 +219,79 @@ class HashPasswordTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClientEnvFileTest(unittest.TestCase):
+    """Python clients read SERVER/PORT/USER/PASSWORD/... from an env file
+    (or the real environment), never from hard-coded script values."""
+
+    def _load_with_env(self, name, environ):
+        with patch.dict(os.environ, environ, clear=True):
+            return load_client(name)
+
+    def test_env_file_parsing(self):
+        for name in ("client", "client-psutil"):
+            if name == "client-psutil" and not PSUTIL_AVAILABLE:
+                self.skipTest("psutil not installed")
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                env_file = Path(tmp) / "client.env"
+                env_file.write_text(
+                    "# comment\n"
+                    'export SERVER="example.test"\n'
+                    "PORT=1234\n"
+                    "USER=alice\n"
+                    "PASSWORD='p@ss #word'\n"
+                    "INTERVAL=notanint\n"
+                    "SSLENABLED=1\n"
+                    "SSLCERTPATH=/tmp/ca.pem\n"
+                    "UNKNOWN_KEY=ignored\n")
+                module = self._load_with_env(name, {"SERVERSTATUS_ENV": str(env_file)})
+                self.assertEqual(module.SERVER, "example.test")
+                self.assertEqual(module.PORT, 1234)
+                self.assertEqual(module.USER, "alice")
+                self.assertEqual(module.PASSWORD, "p@ss #word")
+                self.assertEqual(module.INTERVAL, 1)  # invalid int falls back
+                self.assertEqual(module.SSLENABLED, 1)
+                self.assertEqual(module.SSLCERTPATH, "/tmp/ca.pem")
+                self.assertEqual(module.SSLHOSTNAME, "")
+                self.assertEqual(module.TRAFFIC_RST_DAY, 1)
+
+    def test_real_environment_wins_over_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "client.env"
+            env_file.write_text("SERVER=file.test\nPORT=1111\nUSER=file-user\nPASSWORD=file-pw\n")
+            module = self._load_with_env("client", {
+                "SERVERSTATUS_ENV": str(env_file), "SERVER": "env.test", "PORT": "2222"})
+            self.assertEqual(module.SERVER, "env.test")
+            self.assertEqual(module.PORT, 2222)
+            self.assertEqual(module.USER, "file-user")  # unset in env: file wins
+
+    def test_defaults_without_env_file(self):
+        module = self._load_with_env("client", {})
+        self.assertEqual(module.SERVER, "")
+        self.assertEqual(module.PORT, 35601)
+        self.assertEqual(module.INTERVAL, 1)
+        self.assertEqual(module.SSLENABLED, 0)
+
+    def test_explicit_missing_env_file_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            self._load_with_env("client", {"SERVERSTATUS_ENV": "/definitely/missing/client.env"})
+
+    def test_bash_client_requires_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_env = Path(tmp) / "client.env"
+            empty_env.write_text("# no credentials\n")
+            result = subprocess.run(["bash", str(REPO_ROOT / "clients" / "client.sh")],
+                                    capture_output=True, text=True,
+                                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                         "SERVERSTATUS_ENV": str(empty_env)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SERVER, USER and PASSWORD", result.stderr)
+
+    def test_bash_client_explicit_missing_env_file_is_an_error(self):
+        result = subprocess.run(["bash", str(REPO_ROOT / "clients" / "client.sh")],
+                                capture_output=True, text=True,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                     "SERVERSTATUS_ENV": "/definitely/missing/client.env"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("env file not found", result.stderr)

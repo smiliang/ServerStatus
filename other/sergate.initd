@@ -20,6 +20,14 @@ RUNAS="www-data"
 
 DESC="ServerStatus Master"
 
+# Load server.env (see server/server.env.example) if present; sergate
+# also auto-discovers it next to the config file and reads password_env.
+if [ -f "$DAEMON_PATH/server.env" ]; then
+	set -a
+	. "$DAEMON_PATH/server.env"
+	set +a
+fi
+
 PIDFILE=/var/run/sergate.pid
 
 test -x "$DAEMON_PATH/$DAEMON" || exit 5

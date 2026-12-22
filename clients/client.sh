@@ -1,14 +1,64 @@
 #!/bin/bash
 
-SERVER="status.botox.bz"
-PORT=35601
-USER="s01"
-PASSWORD="some-hard-to-guess-copy-paste-password"
-INTERVAL=1 # Update interval
-SSLENABLED=0
-SSLCERTPATH="ssl cert file path"
-SSLHOSTNAME=""
-TRAFFIC_RST_DAY=1
+# Configuration comes from the environment or an env file -- never from
+# editing this script. Precedence: real environment > env file > defaults.
+# The env file is the first existing of $SERVERSTATUS_ENV, client.env next
+# to this script, or ./client.env. See clients/client.env.example.
+# Only the keys below are read; values may be quoted, an "export" prefix
+# and "#" comments are allowed. No shell expansion is performed.
+load_env_file () {
+	local file=""
+	if [[ -n ${SERVERSTATUS_ENV:-} ]]; then
+		file="$SERVERSTATUS_ENV"
+		[[ -f $file ]] || { echo "ServerStatus: env file not found: $file" >&2; exit 1; }
+	elif [[ -f "$(dirname -- "${BASH_SOURCE[0]}")/client.env" ]]; then
+		file="$(dirname -- "${BASH_SOURCE[0]}")/client.env"
+	elif [[ -f ./client.env ]]; then
+		file="./client.env"
+	else
+		return 0
+	fi
+	local line key value
+	while IFS= read -r line || [[ -n $line ]]; do
+		line="${line%$'\r'}"
+		[[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+		line="${line#export }"
+		[[ $line == *=* ]] || continue
+		key="${line%%=*}"
+		key="${key//[[:space:]]/}"
+		value="${line#*=}"
+		if [[ $value =~ ^[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]]; then
+			value="${BASH_REMATCH[1]}"
+		fi
+		if (( ${#value} >= 2 )) && [[ "${value:0:1}" == "${value: -1}" && ( "${value:0:1}" == '"' || "${value:0:1}" == "'" ) ]]; then
+			value="${value:1:${#value}-2}"
+		fi
+		case "$key" in
+			SERVER|PORT|USER|PASSWORD|INTERVAL|SSLENABLED|SSLCERTPATH|SSLHOSTNAME|TRAFFIC_RST_DAY)
+				# Real environment wins over the file.
+				if [[ -z ${!key+x} ]]; then
+					printf -v "$key" '%s' "$value"
+				fi
+				;;
+		esac
+	done < "$file"
+}
+load_env_file
+
+SERVER="${SERVER:-}"
+PORT="${PORT:-35601}"
+USER="${USER:-}"
+PASSWORD="${PASSWORD:-}"
+INTERVAL="${INTERVAL:-1}"
+SSLENABLED="${SSLENABLED:-0}"
+SSLCERTPATH="${SSLCERTPATH:-}"
+SSLHOSTNAME="${SSLHOSTNAME:-}"
+TRAFFIC_RST_DAY="${TRAFFIC_RST_DAY:-1}"
+
+if [[ -z $SERVER || -z $USER || -z $PASSWORD ]]; then
+	echo "ServerStatus: SERVER, USER and PASSWORD must be set. Copy clients/client.env.example to client.env next to this script (or set SERVERSTATUS_ENV), or export them in the environment." >&2
+	exit 1
+fi
 
 command_exists () {
 	type "$1" &> /dev/null ;

@@ -2,6 +2,8 @@
 #include <inttypes.h>
 #include <time.h>
 #include <atomic>
+#include <set>
+#include <string>
 #include <detect.h>
 #include <system.h>
 #include <argparse.h>
@@ -37,12 +39,161 @@ CConfig::CConfig()
 	// Initialize to default values
 	m_Verbose = false; // -v, --verbose
 	str_copy(m_aConfigFile, "config.json", sizeof(m_aConfigFile)); // -c, --config
+	m_aEnvFile[0] = 0; // -e, --env (auto-discovered if unset)
 	str_copy(m_aWebDir, "../status/", sizeof(m_aWebDir)); // -d, --web-dir
 	str_copy(m_aTemplateFile, "template.html", sizeof(m_aTemplateFile));
 	str_copy(m_aJSONFile, "json/stats.json", sizeof(m_aJSONFile));
 	str_copy(m_aHistoryFile, "json/history.json", sizeof(m_aHistoryFile));
 	str_copy(m_aBindAddr, "", sizeof(m_aBindAddr)); // -b, --bind
 	m_Port = 35601; // -p, --port
+}
+
+
+/* Env files (KEY=VALUE lines, "#" comments, optional "export" prefix,
+   quoted values, no shell expansion) supply configuration without editing
+   executables or config.json. A real process environment variable always
+   wins over the file; on SIGHUP reload only keys that came from the file
+   are refreshed from it, so a rotated password in the file takes effect
+   without clobbering variables exported by the launcher. */
+static std::set<std::string> gs_FileEnvKeys;
+
+static bool env_is_key_char(char C, bool First)
+{
+	return (C >= 'A' && C <= 'Z') || (C >= 'a' && C <= 'z') || C == '_'
+		|| (!First && C >= '0' && C <= '9');
+}
+
+static void env_trim(char *pStr)
+{
+	char *pEnd = pStr + strlen(pStr);
+	while(pEnd > pStr && (pEnd[-1] == ' ' || pEnd[-1] == '\t' || pEnd[-1] == '\r'))
+		*--pEnd = 0;
+	char *pStart = pStr;
+	while(*pStart == ' ' || *pStart == '\t')
+		++pStart;
+	if(pStart != pStr)
+		mem_move(pStr, pStart, strlen(pStart) + 1);
+}
+
+static int LoadEnvFile(const char *pPath, bool Reload)
+{
+	if(!pPath || !*pPath)
+		return 1;
+	IOHANDLE File = io_open(pPath, IOFLAG_READ);
+	if(!File)
+		return 1;
+	int FileSize = (int)io_length(File);
+	char *pData = (char *)mem_alloc(FileSize + 1, 1);
+	if(!pData)
+	{
+		io_close(File);
+		return 1;
+	}
+	if(io_read(File, pData, FileSize) != (unsigned)FileSize)
+	{
+		io_close(File);
+		mem_free(pData);
+		return 1;
+	}
+	pData[FileSize] = 0;
+	io_close(File);
+
+	char *pLine = pData;
+	while(*pLine)
+	{
+		char *pEnd = strchr(pLine, '\n');
+		if(pEnd)
+			*pEnd = 0;
+		char *pNext = pEnd ? pEnd + 1 : pLine + strlen(pLine);
+		env_trim(pLine);
+		if(pLine[0] && pLine[0] != '#')
+		{
+			if(strncmp(pLine, "export ", 7) == 0)
+				mem_move(pLine, pLine + 7, strlen(pLine + 7) + 1);
+			char *pEq = strchr(pLine, '=');
+			if(pEq && pEq > pLine && pEq[-1] != ' ')
+			{
+				*pEq = 0;
+				bool bValid = true;
+				for(int i = 0; pLine[i]; i++)
+				{
+					if(!env_is_key_char(pLine[i], i == 0))
+					{
+						bValid = false;
+						break;
+					}
+				}
+				if(bValid)
+				{
+					char *pValue = pEq + 1;
+					env_trim(pValue);
+					int vlen = (int)strlen(pValue);
+					if(vlen >= 2 && pValue[0] == pValue[vlen - 1]
+						&& (pValue[0] == '"' || pValue[0] == '\''))
+					{
+						mem_move(pValue, pValue + 1, vlen - 1);
+						pValue[vlen - 2] = 0;
+					}
+					const bool bFromFile = gs_FileEnvKeys.count(pLine) != 0;
+					const bool bAlreadySet = getenv(pLine) != 0;
+					if(!Reload && !bAlreadySet)
+					{
+						if(setenv(pLine, pValue, 1) == 0)
+							gs_FileEnvKeys.insert(pLine);
+					}
+					else if(Reload && bFromFile)
+					{
+						if(setenv(pLine, pValue, 1) == 0)
+							gs_FileEnvKeys.insert(pLine);
+					}
+					else if(Reload && !bAlreadySet)
+					{
+						if(setenv(pLine, pValue, 1) == 0)
+							gs_FileEnvKeys.insert(pLine);
+					}
+				}
+			}
+		}
+		pLine = pNext;
+	}
+	mem_free(pData);
+	return 0;
+}
+
+static bool env_file_exists(const char *pPath)
+{
+	IOHANDLE File = io_open(pPath, IOFLAG_READ);
+	if(!File)
+		return false;
+	io_close(File);
+	return true;
+}
+
+/* Auto-discovered env file: server.env next to the config file, else
+   ./server.env. Returns "" when neither exists. */
+static const char *ResolveAutoEnvFile(const char *pConfigFile)
+{
+	static char aPath[1024];
+	const char *pSlash = strrchr(pConfigFile, '/');
+	if(pSlash)
+	{
+		str_format(aPath, sizeof(aPath), "%.*s/server.env", (int)(pSlash - pConfigFile), pConfigFile);
+		if(env_file_exists(aPath))
+			return aPath;
+	}
+	str_copy(aPath, "server.env", sizeof(aPath));
+	if(env_file_exists(aPath))
+		return aPath;
+	aPath[0] = 0;
+	return aPath;
+}
+
+static bool env_truthy(const char *pValue)
+{
+	return pValue && (str_comp_nocase(pValue, "1") == 0
+		|| str_comp_nocase(pValue, "true") == 0
+		|| str_comp_nocase(pValue, "yes") == 0
+		|| str_comp_nocase(pValue, "on") == 0);
 }
 
 CMain::CMain(CConfig Config) : m_Config(Config)
@@ -734,6 +885,10 @@ void CMain::LoadHistory()
 
 int CMain::ReadConfig()
 {
+	// Refresh file-supplied variables (e.g. rotated passwords) before
+	// reading config.json; real environment variables are never clobbered.
+	if(m_Config.m_aEnvFile[0] && LoadEnvFile(m_Config.m_aEnvFile, true) != 0)
+		dbg_msg("main", "Warning: could not reload env file %s, keeping previous values.", m_Config.m_aEnvFile);
 	// read and parse config
 	IOHANDLE File = io_open(m_Config.m_aConfigFile, IOFLAG_READ);
 	if(!File)
@@ -815,18 +970,32 @@ int CMain::ReadConfig()
 				dbg_msg("main", "Ignoring server #%u: maximum of %d clients reached.", i, NET_MAX_CLIENTS);
 				continue;
 			}
+			char aUsername[128];
+			json_copy_string(aUsername, sizeof(aUsername), rStart[i]["username"]);
+			for(int j = 0; j < ID; ++j)
 			{
-				char aUsername[128];
-				json_copy_string(aUsername, sizeof(aUsername), rStart[i]["username"]);
-				for(int j = 0; j < ID; ++j)
+				if(str_comp(Client(j)->m_aUsername, aUsername) == 0)
 				{
-					if(str_comp(Client(j)->m_aUsername, aUsername) == 0)
-					{
-						dbg_msg("main", "Ignoring duplicate username \"%s\" (first entry wins).", aUsername);
-						goto NextEntry;
-					}
+					dbg_msg("main", "Ignoring duplicate username \"%s\" (first entry wins).", aUsername);
+					goto NextEntry;
 				}
 			}
+
+			char aPassword[128];
+			char aPasswordEnv[128];
+			json_copy_string(aPasswordEnv, sizeof(aPasswordEnv), rStart[i]["password_env"]);
+			if(aPasswordEnv[0])
+			{
+				const char *pEnvValue = getenv(aPasswordEnv);
+				if(!pEnvValue || !*pEnvValue)
+				{
+					dbg_msg("main", "Ignoring server #%u: environment variable %s for user \"%s\" is not set.", i, aPasswordEnv, aUsername);
+					goto NextEntry;
+				}
+				str_copy(aPassword, pEnvValue, sizeof(aPassword));
+			}
+			else
+				json_copy_string(aPassword, sizeof(aPassword), rStart[i]["password"]);
 
 			Client(ID)->m_Active = true;
 			Client(ID)->m_Disabled = rStart[i]["disabled"].type == json_boolean && rStart[i]["disabled"].u.boolean != 0;
@@ -835,7 +1004,7 @@ int CMain::ReadConfig()
 			json_copy_string(Client(ID)->m_aType, sizeof(Client(ID)->m_aType), rStart[i]["type"]);
 			json_copy_string(Client(ID)->m_aHost, sizeof(Client(ID)->m_aHost), rStart[i]["host"]);
 			json_copy_string(Client(ID)->m_aLocation, sizeof(Client(ID)->m_aLocation), rStart[i]["location"]);
-			json_copy_string(Client(ID)->m_aPassword, sizeof(Client(ID)->m_aPassword), rStart[i]["password"]);
+			str_copy(Client(ID)->m_aPassword, aPassword, sizeof(Client(ID)->m_aPassword));
 
 			if(m_Config.m_Verbose)
 			{
@@ -958,26 +1127,74 @@ int main(int argc, const char *argv[])
 	const char *pConfigFile = 0;
 	const char *pWebDir = 0;
 	const char *pBindAddr = 0;
+	const char *pEnvFile = 0;
+	bool bVerbose = false;
+	int pPort = -1;
 
 	struct argparse_option aOptions[] = {
 		OPT_HELP(),
-		OPT_BOOLEAN('v', "verbose", &Config.m_Verbose, "Verbose output", 0),
+		OPT_BOOLEAN('v', "verbose", &bVerbose, "Verbose output", 0),
 		OPT_STRING('c', "config", &pConfigFile, "Config file to use", 0),
 		OPT_STRING('d', "web-dir", &pWebDir, "Location of the web directory", 0),
 		OPT_STRING('b', "bind", &pBindAddr, "Bind to address", 0),
-		OPT_INTEGER('p', "port", &Config.m_Port, "Listen on port", 0),
+		OPT_INTEGER('p', "port", &pPort, "Listen on port", 0),
+		OPT_STRING('e', "env", &pEnvFile, "Env file to load (default: server.env next to the config file)", 0),
 		OPT_END(),
 	};
 	struct argparse Argparse;
 	argparse_init(&Argparse, aOptions, aUsage, 0);
 	argc = argparse_parse(&Argparse, argc, argv);
 
+	// Resolve the config path first: the auto-discovered env file lives
+	// next to it. A real-environment SERGATE_CONFIG counts as a hint for
+	// discovery only; the env file below may still set it for real.
 	if(pConfigFile)
 		str_copy(Config.m_aConfigFile, pConfigFile, sizeof(Config.m_aConfigFile));
+	else if(const char *pEnvConfig = getenv("SERGATE_CONFIG"); pEnvConfig && *pEnvConfig)
+		str_copy(Config.m_aConfigFile, pEnvConfig, sizeof(Config.m_aConfigFile));
+
+	bool bExplicitEnv = pEnvFile != 0;
+	if(!pEnvFile)
+		pEnvFile = getenv("SERVERSTATUS_ENV");
+	if(!pEnvFile || !*pEnvFile)
+	{
+		pEnvFile = ResolveAutoEnvFile(Config.m_aConfigFile);
+		bExplicitEnv = false;
+	}
+	if(pEnvFile && *pEnvFile)
+	{
+		if(LoadEnvFile(pEnvFile, false) != 0)
+		{
+			if(bExplicitEnv)
+			{
+				dbg_msg("main", "ERROR: Can't open env file: %s", pEnvFile);
+				return 1;
+			}
+		}
+		else
+			str_copy(Config.m_aEnvFile, pEnvFile, sizeof(Config.m_aEnvFile));
+	}
+
+	if(!pConfigFile && getenv("SERGATE_CONFIG") && *getenv("SERGATE_CONFIG"))
+		str_copy(Config.m_aConfigFile, getenv("SERGATE_CONFIG"), sizeof(Config.m_aConfigFile));
+
+	// Command-line flags win over the environment (process + env file).
+	if(bVerbose)
+		Config.m_Verbose = true;
+	else if(env_truthy(getenv("SERGATE_VERBOSE")))
+		Config.m_Verbose = true;
+	if(pPort > 0)
+		Config.m_Port = pPort;
+	else if(const char *pEnvPort = getenv("SERGATE_PORT"); pEnvPort && *pEnvPort && str_toint(pEnvPort) > 0)
+		Config.m_Port = str_toint(pEnvPort);
 	if(pWebDir)
 		str_copy(Config.m_aWebDir, pWebDir, sizeof(Config.m_aWebDir));
+	else if(const char *pEnvWebDir = getenv("SERGATE_WEB_DIR"); pEnvWebDir && *pEnvWebDir)
+		str_copy(Config.m_aWebDir, pEnvWebDir, sizeof(Config.m_aWebDir));
 	if(pBindAddr)
 		str_copy(Config.m_aBindAddr, pBindAddr, sizeof(Config.m_aBindAddr));
+	else if(const char *pEnvBind = getenv("SERGATE_BIND"); pEnvBind && *pEnvBind)
+		str_copy(Config.m_aBindAddr, pEnvBind, sizeof(Config.m_aBindAddr));
 
 	if(Config.m_aWebDir[strlen(Config.m_aWebDir)-1] != '/')
 		str_append(Config.m_aWebDir, "/", sizeof(Config.m_aWebDir));

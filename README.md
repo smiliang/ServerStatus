@@ -22,13 +22,28 @@ cmake --build build
 ./build/sergate -h
 ```
 
-Options: `-v` verbose, `-c` config file, `-d` web directory, `-b` bind address, `-p` port (default `35601`).
+Options: `-v` verbose, `-c` config file, `-d` web directory, `-b` bind address, `-p` port (default `35601`), `-e` env file (default: `server.env` next to the config file).
 
 ### Configuration
 
-Edit `server/config.json`. Each entry under `"servers"` needs `username`, `password`, and display fields (`name`, `type`, `host`, `location`). Add `"disabled": true` to hide a server and reject its authentication. Optional per-client Telegram alert controls: `"IPv6MsgDisabled": true` and `"AllMsgDisabled": true`.
+Credentials and listen settings live in an env file, not in `config.json` or the executable. Copy `server/server.env.example` to `server.env` next to `config.json` (or pass `-e /path/to/server.env`, or set `SERVERSTATUS_ENV`) and fill it in:
 
-Prefer storing passwords hashed instead of in plaintext. Generate a hash with `python3 other/hash-password.py '<password>'` and use the `$sha256$<salt>$<digest>` output as the `"password"` value; clients keep sending the plaintext password and `sergate` verifies it. Plaintext values are still accepted for existing deployments. Failed logins are throttled per IP (60s ban after 3 failures in 5 minutes, escalating to 5 and 30 minutes), so a single typo never locks out a legitimate client.
+```sh
+cp server/server.env.example server/server.env
+chmod 600 server/server.env
+```
+
+`config.json` holds the non-secret display fields (`username`, `name`, `type`, `host`, `location`) plus either a `"password"` value or a `"password_env"` naming a variable in the env file (preferred):
+
+```json
+{"username": "s01", "name": "Mainserver 1", "type": "Dedicated Server",
+ "host": "GenericServerHost123", "location": "Austria",
+ "password_env": "SERVERSTATUS_S01_PASSWORD"}
+```
+
+A `password_env` variable that is missing or empty makes `sergate` skip that entry (logged) instead of starting with a broken login. `SIGHUP` reloads `config.json` and re-reads values that came from the env file, so rotating a password in `server.env` plus `kill -HUP` takes effect without a restart. The env file can also set `SERGATE_CONFIG`, `SERGATE_WEB_DIR`, `SERGATE_BIND`, `SERGATE_PORT` and `SERGATE_VERBOSE` as defaults; command-line flags (`-c`, `-d`, `-b`, `-p`, `-v`, `-e`) always win, and a real environment variable wins over the file. Add `"disabled": true` to hide a server and reject its authentication. Optional per-client Telegram alert controls: `"IPv6MsgDisabled": true` and `"AllMsgDisabled": true`.
+
+Prefer storing passwords hashed instead of in plaintext. Generate a hash with `python3 other/hash-password.py '<password>'` and use the `$sha256$<salt>$<digest>` output as the `"password"` value (or as the `password_env` variable's value); clients keep sending the plaintext password and `sergate` verifies it. Plaintext values are still accepted for existing deployments. Failed logins are throttled per IP (60s ban after 3 failures in 5 minutes, escalating to 5 and 30 minutes), so a single typo never locks out a legitimate client.
 
 Send `SIGHUP` to reload the config; a malformed config is logged and the previous configuration is kept. The server caps at 32 clients, allows one connection per user (multiple users may share an IP, e.g. behind NAT), and drops authed clients idle for more than 60 seconds — keep client `INTERVAL` below that.
 
@@ -50,7 +65,7 @@ Deployment units live in `other/`: `sergate.service` (systemd) and `sergate.init
 
 ## Clients
 
-All three clients are supported and fully interchangeable. Edit `SERVER`, `PORT`, `USER`, `PASSWORD`, and `INTERVAL` at the top of the script, then run it directly (or via `other/client-setup.sh`, which downloads a client, patches in your settings, and optionally installs an autostart unit).
+All three clients are supported and fully interchangeable. Configure them with an env file, never by editing the script: copy `clients/client.env.example` to `client.env` next to the client script and fill in `SERVER`, `PORT`, `USER`, `PASSWORD`, `INTERVAL` (and optionally `SSLENABLED`, `SSLCERTPATH`, `SSLHOSTNAME`, `TRAFFIC_RST_DAY`). The file is found via `$SERVERSTATUS_ENV`, next to the script, or `./client.env`; a real environment variable always wins over the file. `chmod 600 client.env`. Then run the client directly (or via `other/client-setup.sh`, which downloads a pristine client, writes `client.env` for you, and optionally installs an autostart unit).
 
 - `clients/client.py` — Python 3, Linux (`/proc`-based).
 - `clients/client-psutil.py` — Python 3 + `psutil`, cross-platform.

@@ -8,3 +8,5 @@ build-linux/
 build-asan/
 .pytest_cache/
 .vscode/
+clients/client.env
+server/server.env

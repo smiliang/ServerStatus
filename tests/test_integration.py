@@ -59,45 +59,40 @@ def load_client(name):
     return module
 
 
-def _replace_assignment(text, name, value):
-    """Replace the first top-level ``NAME = ...`` (or ``NAME=...``) line."""
-    pattern = rf"^{re.escape(name)}\s*=\s*.*$"
-    replaced, count = re.subn(pattern, f"{name} = {value}", text, count=1, flags=re.MULTILINE)
-    assert count == 1, f"{name} assignment not found"
-    return replaced
+def write_client_env(path, values):
+    """Write a client.env in KEY="value" form (test values need no escaping)."""
+    path.write_text("".join(f'{key}="{value}"\n' for key, value in values.items()))
+
+
+def _client_env_values(live_server, user_key, **overrides):
+    cred = live_server["users"][user_key]
+    values = {
+        "SERVER": live_server["host"],
+        "PORT": str(live_server["port"]),
+        "USER": cred["username"],
+        "PASSWORD": cred["password"],
+        "INTERVAL": "1",
+    }
+    values.update(overrides)
+    return values
 
 
 def patch_python_client(source, dest, live_server, user_key):
-    cred = live_server["users"][user_key]
-    text = Path(source).read_text()
-    text = _replace_assignment(text, "SERVER", repr(live_server["host"]))
-    text = _replace_assignment(text, "PORT", str(live_server["port"]))
-    text = _replace_assignment(text, "USER", repr(cred["username"]))
-    text = _replace_assignment(text, "PASSWORD", repr(cred["password"]))
-    text = _replace_assignment(text, "INTERVAL", "1")
-    dest.write_text(text)
+    # The client script is copied verbatim; credentials live in a
+    # client.env next to it (discovered via $SERVERSTATUS_ENV).
+    shutil.copyfile(source, dest)
+    write_client_env(dest.parent / "client.env", _client_env_values(live_server, user_key))
     return dest
-
-
-def _replace_bash_assignment(text, name, value):
-    # No spaces around '=': `SERVER = "..."` is a command invocation in
-    # Bash, not an assignment.
-    pattern = rf"^{re.escape(name)}\s*=\s*.*$"
-    replaced, count = re.subn(pattern, f"{name}={value}", text, count=1, flags=re.MULTILINE)
-    assert count == 1, f"{name} assignment not found"
-    return replaced
 
 
 def patch_bash_client(source, dest, live_server, user_key):
-    cred = live_server["users"][user_key]
-    text = Path(source).read_text()
-    text = _replace_bash_assignment(text, "SERVER", f'"{live_server["host"]}"')
-    text = _replace_bash_assignment(text, "PORT", str(live_server["port"]))
-    text = _replace_bash_assignment(text, "USER", f'"{cred["username"]}"')
-    text = _replace_bash_assignment(text, "PASSWORD", f'"{cred["password"]}"')
-    text = _replace_bash_assignment(text, "INTERVAL", "1")
-    dest.write_text(text)
+    shutil.copyfile(source, dest)
+    write_client_env(dest.parent / "client.env", _client_env_values(live_server, user_key))
     return dest
+
+
+def _client_env_for(script):
+    return {**os.environ, "SERVERSTATUS_ENV": str(script.parent / "client.env")}
 
 
 def wait_for_entry(live_server, user_key, predicate, timeout=30.0):
@@ -134,7 +129,7 @@ def _run_python_client(live_server, source_name, user_key, tmp_path):
     log_path = tmp_path / f"{source_name}-live.log"
     with open(log_path, "w") as log:
         proc = subprocess.Popen([sys.executable, str(script)],
-                                stdout=log, stderr=subprocess.STDOUT)
+                                stdout=log, stderr=subprocess.STDOUT, env=_client_env_for(script))
         try:
             return wait_for_entry(
                 live_server, user_key,
@@ -217,7 +212,7 @@ def test_bash_client_against_live_server(live_server, tmp_path):
     # missing), which must fail loudly rather than pass vacuously.
     try:
         result = subprocess.run(["bash", str(script)], timeout=15,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, env=_client_env_for(script))
     except subprocess.TimeoutExpired:
         pass
     else:
@@ -357,15 +352,13 @@ def test_bash_client_tls_custom_hostname(live_server, tmp_path):
         script = patch_bash_client(
             REPO_ROOT / "clients" / "client.sh",
             tmp_path / "client-tls.sh", live_server, "tls-bash")
-        text = Path(script).read_text()
-        text = _replace_bash_assignment(text, "PORT", str(proxy.port))
-        text = _replace_bash_assignment(text, "SSLENABLED", "1")
-        text = _replace_bash_assignment(text, "SSLHOSTNAME", f'"{TLS_HOSTNAME}"')
-        text = _replace_bash_assignment(text, "SSLCERTPATH", f'"{cert}"')
-        Path(script).write_text(text)
+        write_client_env(script.parent / "client.env",
+                         _client_env_values(live_server, "tls-bash",
+                                            PORT=str(proxy.port), SSLENABLED="1",
+                                            SSLHOSTNAME=TLS_HOSTNAME, SSLCERTPATH=str(cert)))
         try:
             result = subprocess.run(["bash", str(script)], timeout=15,
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, env=_client_env_for(script))
         except subprocess.TimeoutExpired:
             pass
         else:

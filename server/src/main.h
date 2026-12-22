@@ -12,6 +12,7 @@ class CConfig
 public:
 	bool m_Verbose;
 	char m_aConfigFile[1024];
+	char m_aEnvFile[1024];
 	char m_aWebDir[1024];
 	char m_aTemplateFile[1024];
 	char m_aJSONFile[1024];

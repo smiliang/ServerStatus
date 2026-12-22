@@ -1,12 +1,12 @@
-{"servers":
-	[
+{
+	"servers": [
 		{
 			"username": "s01",
 			"name": "Mainserver 1",
 			"type": "Dedicated Server",
 			"host": "GenericServerHost123",
 			"location": "Austria",
-			"password": "$sha256$304cfa67d2fff23aae3d05fd5b6ab6c8$e2889b5071ed3a75577704ee45eb83533dffede470613b0b9348f4cce591b2a7"
+			"password_env": "SERVERSTATUS_S01_PASSWORD"
 		},
 		{
 			"username": "bs01",
@@ -14,7 +14,7 @@
 			"type": "Virtual Server",
 			"host": "GenericVPSHost123",
 			"location": "Switzerland",
-			"password": "some-harder-to-guess-copy-paste-password"
+			"password_env": "SERVERSTATUS_BS01_PASSWORD"
 		},
 		{
 			"disabled": true,
@@ -23,7 +23,7 @@
 			"type": "Nothing",
 			"host": "Noone",
 			"location": "Nowhere",
-			"password": "thanks doge"
+			"password_env": "SERVERSTATUS_HIDDEN_PASSWORD"
 		},
 		{
 			"username": "butt",
@@ -31,7 +31,7 @@
 			"type": "Cloud Server",
 			"host": "God",
 			"location": "Heaven??!",
-			"password": "some-even-harder-to-guess-copy-paste-password"
+			"password_env": "SERVERSTATUS_BUTT_PASSWORD"
 		}
 	]
 }

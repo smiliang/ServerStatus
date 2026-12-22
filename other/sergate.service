@@ -8,6 +8,10 @@ Type=simple
 WorkingDirectory=/usr/local/share/ServerStatus/server
 User=botox.bz
 Group=http
+# Env file (server.env.example): SERGATE_* overrides and per-client
+# password_env values. Optional (-): sergate also auto-discovers
+# server.env next to its config file.
+EnvironmentFile=-/usr/local/share/ServerStatus/server/server.env
 ExecStart=/usr/local/share/ServerStatus/server/sergate -d /home/botox.bz/status
 ExecReload=/bin/kill -HUP $MAINPID
 StandardOutput=syslog

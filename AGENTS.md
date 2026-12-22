@@ -20,7 +20,7 @@ cmake -S server -B build -DCMAKE_POLICY_DEFAULT_CMP0167=NEW && cmake --build bui
 # The CMP0167 flag silences a policy warning emitted by the tgbot-cpp submodule's own
 # cmake_minimum_required(3.16); it cannot be set from the parent CMakeLists.txt.
 ./build/sergate -h                                  # show options: -c config, -d web-dir, -b bind, -p port, -v verbose
-python3 clients/client.py                            # after editing SERVER/PORT/USER/PASSWORD at the top
+python3 clients/client.py                            # configure via clients/client.env (see clients/client.env.example), not by editing the script
 python3 -m py_compile clients/client.py clients/client-psutil.py
 bash -n clients/client.sh other/client-setup.sh
 SERGATE_BIN=$PWD/build/sergate python3 -m unittest discover -s tests -v
@@ -44,6 +44,7 @@ Never commit real client passwords from `config.json`/client scripts or certific
 
 ## Linux Build & Test Verification (C++ Server + Python/Bash Client)
 - Always verify changes inside the `linux-verify` Docker Sandbox (`sbx`) before completing any task.
+- When running `sbx`, never append outer pipes, redirections (`2>&1`), or `&&` chains outside the `sbx` command. Put any piping, redirection, or output truncation (`| head`) inside the quoted command passed to `sbx exec ... bash -c '...'`.
 - **1. Build the C++ Server on Linux (`OpenSSL`, `Threads`, `Curl`):**
   Always build into `build-linux/` (never overwrite the macOS `build/` folder):
   `sbx exec linux-verify bash -c "cmake -S server -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_POLICY_DEFAULT_CMP0167=NEW && cmake --build build-linux"` (run inside the sandbox copy of the repo; the host path is not mounted there, so `sbx cp` the tree in first)

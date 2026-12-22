@@ -1,16 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-SERVER = "status.botox.bz"
-PORT = 35601
-USER = "s01"
-PASSWORD = "some-hard-to-guess-copy-paste-password"
-INTERVAL = 1 # Update interval
-SSLENABLED = 0
-SSLCERTPATH = "ssl cert file path"
-SSLHOSTNAME = ""
-TRAFFIC_RST_DAY = 1
-
 import calendar
 import collections
 import json
@@ -24,6 +14,75 @@ import time
 from datetime import date
 
 import psutil
+
+# Configuration comes from the environment or an env file -- never from
+# editing this script. Precedence: real environment > env file > defaults.
+# The env file is the first existing of $SERVERSTATUS_ENV, client.env next
+# to this script, or ./client.env. See clients/client.env.example.
+# Only the keys below are read; values may be quoted, an "export" prefix
+# and "#" comments are allowed. No shell expansion is performed.
+
+def _env_file_candidates():
+	candidates = []
+	if os.environ.get("SERVERSTATUS_ENV"):
+		candidates.append(os.environ["SERVERSTATUS_ENV"])
+	candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "client.env"))
+	candidates.append("client.env")
+	return candidates
+
+
+def _parse_env_value(raw):
+	value = raw.strip()
+	if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+		return value[1:-1]
+	return value
+
+
+def load_env():
+	for path in _env_file_candidates():
+		if not os.path.isfile(path):
+			if os.environ.get("SERVERSTATUS_ENV"):
+				raise SystemExit(f"ServerStatus: env file not found: {path}")
+			continue
+		try:
+			with open(path, "r", encoding="utf-8") as handle:
+				lines = handle.readlines()
+		except OSError as exc:
+			raise SystemExit(f"ServerStatus: cannot read env file {path}: {exc}") from exc
+		for line in lines:
+			line = line.strip()
+			if not line or line.startswith("#"):
+				continue
+			if line.startswith("export "):
+				line = line[len("export "):].lstrip()
+			key, sep, value = line.partition("=")
+			if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key.strip()):
+				continue
+			key = key.strip()
+			if key not in os.environ:  # real environment wins over the file
+				os.environ[key] = _parse_env_value(value)
+		return  # first existing env file wins
+
+
+def _env_int(name, default):
+	try:
+		return int(os.environ.get(name, "") or default)
+	except ValueError:
+		return default
+
+
+load_env()
+
+SERVER = os.environ.get("SERVER", "")
+PORT = _env_int("PORT", 35601)
+USER = os.environ.get("USER", "")
+PASSWORD = os.environ.get("PASSWORD", "")
+INTERVAL = _env_int("INTERVAL", 1)  # Update interval
+SSLENABLED = _env_int("SSLENABLED", 0)
+SSLCERTPATH = os.environ.get("SSLCERTPATH", "")
+SSLHOSTNAME = os.environ.get("SSLHOSTNAME", "")
+TRAFFIC_RST_DAY = _env_int("TRAFFIC_RST_DAY", 1)
+
 
 try:
 	import syslog
@@ -245,6 +304,9 @@ def recv_data(s):
 	return s.recv(1024).decode("utf-8", "replace").replace(chr(0), "")
 
 if __name__ == '__main__':
+	if not SERVER or not USER or not PASSWORD:
+		log("ServerStatus: SERVER, USER and PASSWORD must be set. Copy clients/client.env.example to client.env next to this script (or set SERVERSTATUS_ENV), or export them in the environment.", _LOG_ERR)
+		raise SystemExit(1)
 	socket.setdefaulttimeout(30)
 	testVnstatDumpDb()
 	while True:
