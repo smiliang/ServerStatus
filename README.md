@@ -49,11 +49,17 @@ Send `SIGHUP` to reload the config; a malformed config is logged and the previou
 
 ### Telegram alerts (optional)
 
-The bot is disabled unless both environment variables are set:
+The bot is disabled unless both variables are set. Put them in the server env file (see `server/server.env.example`) or export them:
 
 ```sh
+# in server.env
+SERVERSTATUS_BOT_TOKEN=...
+SERVERSTATUS_CHAT_PASSWD=...
+# or, equivalently:
 SERVERSTATUS_BOT_TOKEN=... SERVERSTATUS_CHAT_PASSWD=... ./build/sergate
 ```
+
+The bot reads these once at startup, so restart `sergate` to change them; `SIGHUP` does not restart the bot thread (it does refresh `password_env` values).
 
 Bind a chat by sending the bot `passwd <chat-password>` exactly. Alert state is persisted in a `chatId` file next to the working directory.
 

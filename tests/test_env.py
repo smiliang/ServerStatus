@@ -147,6 +147,42 @@ class EnvServerTest(unittest.TestCase):
             time.sleep(0.3)
         self.fail("password rotation via env file + SIGHUP did not take effect")
 
+    def _wait_for_log(self, needle, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self.log.flush()
+            if needle in self.root.joinpath("server.log").read_text(errors="replace"):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_bot_disabled_without_credentials(self):
+        # Negative control: with neither env file nor exported variables
+        # the bot logs "Telegram disabled" synchronously at startup.
+        clean_env = {k: v for k, v in os.environ.items()
+                    if k not in ("SERVERSTATUS_BOT_TOKEN", "SERVERSTATUS_CHAT_PASSWD")}
+        self.start(env=clean_env)
+        self.assertTrue(self._wait_for_log("Telegram disabled"))
+
+    def test_bot_credentials_from_env_file(self):
+        # LoadEnvFile setenv()s every KEY in the file before Run() starts
+        # the bot thread, so a token in -e file reaches MessageBot.
+        # The "disabled" path is taken synchronously when credentials are
+        # missing, so its absence after a grace period proves they were
+        # read (the subsequent Telegram API call itself may block on
+        # network and is deliberately not awaited).
+        env_file = self.root / "server.env"
+        env_file.write_text(
+            "SERVERSTATUS_BOT_TOKEN=123456:ABC-dummy-token\n"
+            "SERVERSTATUS_CHAT_PASSWD=dummy-chat-password\n")
+        clean_env = {k: v for k, v in os.environ.items()
+                    if k not in ("SERVERSTATUS_BOT_TOKEN", "SERVERSTATUS_CHAT_PASSWD")}
+        self.start(["-e", str(env_file)], env=clean_env)
+        time.sleep(3)
+        self.log.flush()
+        self.assertNotIn("Telegram disabled",
+                         self.root.joinpath("server.log").read_text(errors="replace"))
+        self.assertTrue(self.auth_ok("plain", "pw-plain"))
 
 if __name__ == "__main__":
     unittest.main()
