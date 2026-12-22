@@ -1,0 +1,42 @@
+name: Build sergate (Linux)
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libssl-dev libboost-dev libcurl4-openssl-dev nlohmann-json3-dev
+      - name: Build sergate
+        run: |
+          cmake -S server -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0167=NEW
+          cmake --build build-linux --parallel
+      - name: Smoke test
+        run: ./build-linux/sergate -h
+      - name: Stage binary
+        run: |
+          mkdir -p dist
+          cp build-linux/sergate dist/sergate-linux-x86_64
+          chmod +x dist/sergate-linux-x86_64
+      - name: Upload sergate binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: sergate-linux-x86_64
+          path: dist/sergate-linux-x86_64
+          if-no-files-found: error
