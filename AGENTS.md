@@ -41,3 +41,22 @@ History uses short, imperative, single-line messages without a conventional pref
 ## Security & Configuration Tips
 
 Never commit real client passwords from `config.json`/client scripts or certificates. Telegram credentials come only from the `SERVERSTATUS_BOT_TOKEN` and `SERVERSTATUS_CHAT_PASSWD` environment variables. `sergate` has no TLS — bind it privately and front it with nginx/VPN; do not publish port 35601. Keep `status/json/` generated files out of commits, and test with throwaway credentials and a non-default port when possible.
+
+## Linux Build & Test Verification (C++ Server + Python/Bash Client)
+- Always verify changes inside the `linux-verify` Docker Sandbox (`sbx`) before completing any task.
+- **1. Build the C++ Server on Linux (`OpenSSL`, `Threads`, `Curl`):**
+  Always build into `build-linux/` (never overwrite the macOS `build/` folder):
+  `sbx exec linux-verify bash -c "cmake -S server -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_POLICY_DEFAULT_CMP0167=NEW && cmake --build build-linux"` (run inside the sandbox copy of the repo; the host path is not mounted there, so `sbx cp` the tree in first)
+- **2. Run Full `pytest` Suite (Mock Tests + Real Integration Tests):**
+  Pass `SERVER_BIN` pointing to the compiled Linux executable in `build-linux/`:
+  `sbx exec linux-verify bash -c "cd /home/agent/workspace/ServerStatus && SERVER_BIN=$PWD/build-linux/sergate /opt/venv/bin/pytest -v"`
+- **3. Writing Integration Tests:**
+  - Keep existing fast mock tests intact.
+  - Add real integration tests (using the `live_server` fixture) that test:
+    1. Your Python client (`psutil` metrics/process interactions + HTTP/HTTPS requests) against the live C++ server.
+    2. Your Bash client scripts invoked via `subprocess.run(["bash", ...])` pointed at `live_server["url"]`.
+    3. Serving static HTML, jQuery, and Bootstrap assets over HTTP from a static file server hosting the web directory `sergate` writes `json/stats.json` into (sergate itself is TCP-only; verifying HTTP 200 and expected DOM/asset payloads).
+- **Guardrails:**
+  - Keep `build-linux/` in `.gitignore`.
+  - Never create or modify `.venv` inside the repo root; install any additional Linux Python packages into `/opt/venv`.
+

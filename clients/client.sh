@@ -180,6 +180,8 @@ elif command_exists netcat; then
 	NETCMD=(netcat)
 elif command_exists nc; then
 	NETCMD=(nc)
+elif command_exists nc.openbsd; then
+	NETCMD=(nc.openbsd)
 else
 	echo "netcat not found, install it." >&2
 	exit 1

@@ -4,3 +4,7 @@ build/
 __pycache__/
 *.py[cod]
 chatId
+build-linux/
+build-asan/
+.pytest_cache/
+.vscode/

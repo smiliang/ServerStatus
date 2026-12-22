@@ -14,7 +14,10 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BINARY = Path(os.environ.get("SERGATE_BIN", REPO_ROOT / "build" / "sergate"))
+# $SERVER_BIN is the name AGENTS.md prescribes for the Linux pytest run;
+# $SERGATE_BIN is kept for existing local/unittest invocations.
+BINARY = Path(os.environ.get("SERVER_BIN") or os.environ.get("SERGATE_BIN")
+              or REPO_ROOT / "build" / "sergate")
 CONFIG = """{"servers": [
     {"username": "s01", "name": "Test", "type": "VPS", "host": "h1", "location": "X", "password": "pw-one"},
     {"disabled": true, "username": "hidden", "name": "Hidden", "type": "T", "host": "h", "location": "L", "password": "pw-hidden"},
