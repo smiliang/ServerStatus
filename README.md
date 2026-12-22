@@ -44,7 +44,7 @@ Bind a chat by sending the bot `passwd <chat-password>` exactly. Alert state is 
 
 ### Deployment behind nginx
 
-`sergate` speaks a plain, unauthenticated-encryption line protocol — it has no TLS. Do not publish port 35601 directly. Bind it to a private interface (`-b 127.0.0.1`) and reach it only through your reverse proxy / trusted network, e.g. an nginx `stream` block proxying to localhost, or an SSH/VPN tunnel. Terminate any TLS at the proxy; `sergate` still receives plaintext locally. The `SSLENABLED` client option only works if such a proxy negotiates TLS and unwraps it before forwarding to `sergate`.
+`sergate` speaks a plain, unauthenticated-encryption line protocol — it has no TLS. Do not publish port 35601 directly. Bind it to a private interface (`-b 127.0.0.1`) and reach it only through your reverse proxy / trusted network, e.g. an nginx `stream` block proxying to localhost, or an SSH/VPN tunnel. Terminate any TLS at the proxy; `sergate` still receives plaintext locally. The `SSLENABLED` client option only works if such a proxy negotiates TLS and unwraps it before forwarding to `sergate`. When `SSLENABLED` is set, the client verifies the proxy certificate against `SERVER` by default; if you connect by IP (or another name) but the certificate is issued for a different name, set `SSLHOSTNAME` to the certificate's SAN, and set `SSLCERTPATH` to a trusted CA or self-signed certificate bundle.
 
 Deployment units live in `other/`: `sergate.service` (systemd) and `sergate.initd` (SysV). The web user running `sergate` must be able to write to `<web-dir>/json/`.
 

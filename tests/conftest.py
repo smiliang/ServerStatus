@@ -40,6 +40,8 @@ USERS = {
     "proc": {"username": "proc", "password": "pw-proc", "name": "ProcTest"},
     "bash": {"username": "bash", "password": "pw-bash", "name": "BashTest"},
     "web": {"username": "web", "password": "pw-web", "name": "WebTest"},
+    "tls-py": {"username": "tls-py", "password": "pw-tls-py", "name": "TlsPyTest"},
+    "tls-bash": {"username": "tls-bash", "password": "pw-tls-bash", "name": "TlsBashTest"},
 }
 
 

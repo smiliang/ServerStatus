@@ -20,8 +20,10 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -45,6 +47,9 @@ PSUTIL_AVAILABLE = importlib.util.find_spec("psutil") is not None
 IS_LINUX = sys.platform.startswith("linux")
 HAS_PROC = Path("/proc/meminfo").is_file() and Path("/proc/stat").is_file()
 HAS_NETCAT = any(shutil.which(name) for name in ("nc", "netcat", "ncat", "nc.openbsd"))
+HAS_NCAT = shutil.which("ncat") is not None
+HAS_OPENSSL = shutil.which("openssl") is not None
+TLS_HOSTNAME = "status.example.test"
 
 
 def load_client(name):
@@ -223,6 +228,156 @@ def test_bash_client_against_live_server(live_server, tmp_path):
         lambda entry: entry.get("memory_total", 0) > 0
         and isinstance(entry.get("cpu"), (int, float)), timeout=10)
     assert_sane_entry(entry)
+
+
+def _make_tls_cert(tmp_path, hostname=TLS_HOSTNAME):
+    """Self-signed cert whose SAN is ``hostname`` (not the IP we dial)."""
+    cert = tmp_path / "tls-cert.pem"
+    key = tmp_path / "tls-key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", str(key),
+         "-out", str(cert), "-days", "1", "-nodes", "-subj", f"/CN={hostname}",
+         "-addext", f"subjectAltName=DNS:{hostname}"],
+        check=True, capture_output=True, text=True)
+    return cert, key
+
+
+def _pump(source, destination):
+    try:
+        while True:
+            data = source.recv(4096)
+            if not data:
+                break
+            destination.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            destination.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+class _TlsProxy:
+    """TLS terminator in front of live sergate, like the nginx ``stream``
+    proxy in production: accepts TLS, forwards plaintext to sergate."""
+
+    def __init__(self, live_server, cert, key):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cert), str(key))
+        self._context = context
+        self._upstream = (live_server["host"], live_server["port"])
+        self._listener = socket.socket()
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(16)
+        self.port = self._listener.getsockname()[1]
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._thread.start()
+
+    def _accept_loop(self):
+        self._listener.settimeout(0.5)
+        while not self._stopping.is_set():
+            try:
+                connection, _ = self._listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(connection,), daemon=True).start()
+
+    def _handle(self, connection):
+        try:
+            tls_connection = self._context.wrap_socket(connection, server_side=True)
+        except (ssl.SSLError, OSError):
+            connection.close()
+            return
+        try:
+            upstream = socket.create_connection(self._upstream, timeout=5)
+            upstream.settimeout(None)  # pump must block, not time out between updates
+        except OSError:
+            tls_connection.close()
+            return
+        threading.Thread(target=_pump, args=(tls_connection, upstream), daemon=True).start()
+        _pump(upstream, tls_connection)
+        tls_connection.close()
+        upstream.close()
+
+    def stop(self):
+        self._stopping.set()
+        self._listener.close()
+        self._thread.join(timeout=2)
+
+
+@skipif(not HAS_OPENSSL, reason="openssl not installed")
+def test_python_client_tls_custom_hostname(live_server, tmp_path):
+    # Dial 127.0.0.1 but present a cert for TLS_HOSTNAME: only a custom
+    # SSLHOSTNAME makes hostname verification pass.
+    cert, key = _make_tls_cert(tmp_path)
+    proxy = _TlsProxy(live_server, cert, key)
+    try:
+        client = load_client("client")
+        cred = live_server["users"]["tls-py"]
+        client.SERVER = "127.0.0.1"
+        client.PORT = proxy.port
+        client.USER = cred["username"]
+        client.PASSWORD = cred["password"]
+        client.SSLENABLED = 1
+        client.SSLCERTPATH = str(cert)
+
+        client.SSLHOSTNAME = ""
+        try:
+            client.connect_server()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("connect without SSLHOSTNAME unexpectedly succeeded")
+
+        client.SSLHOSTNAME = TLS_HOSTNAME
+        sock = client.connect_server()
+        try:
+            sock.settimeout(5)
+            assert "Authentication required" in client.recv_data(sock)
+            sock.send(f"{cred['username']}:{cred['password']}\n".encode())
+            assert "Authentication successful" in client.recv_data(sock)
+        finally:
+            sock.close()
+    finally:
+        proxy.stop()
+
+
+@skipif(not IS_LINUX or not HAS_PROC, reason="client.sh reads /proc")
+@skipif(not HAS_NCAT, reason="SSL path requires ncat")
+@skipif(not HAS_OPENSSL, reason="openssl not installed")
+def test_bash_client_tls_custom_hostname(live_server, tmp_path):
+    cert, key = _make_tls_cert(tmp_path)
+    proxy = _TlsProxy(live_server, cert, key)
+    try:
+        script = patch_bash_client(
+            REPO_ROOT / "clients" / "client.sh",
+            tmp_path / "client-tls.sh", live_server, "tls-bash")
+        text = Path(script).read_text()
+        text = _replace_bash_assignment(text, "PORT", str(proxy.port))
+        text = _replace_bash_assignment(text, "SSLENABLED", "1")
+        text = _replace_bash_assignment(text, "SSLHOSTNAME", f'"{TLS_HOSTNAME}"')
+        text = _replace_bash_assignment(text, "SSLCERTPATH", f'"{cert}"')
+        Path(script).write_text(text)
+        try:
+            result = subprocess.run(["bash", str(script)], timeout=15,
+                                    capture_output=True, text=True)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            raise AssertionError(f"bash TLS client exited early (rc={result.returncode}):\n"
+                                 f"{result.stdout[-2000:]}{result.stderr[-2000:]}")
+        entry = wait_for_entry(
+            live_server, "tls-bash",
+            lambda entry: entry.get("memory_total", 0) > 0
+            and isinstance(entry.get("cpu"), (int, float)), timeout=10)
+        assert_sane_entry(entry)
+    finally:
+        proxy.stop()
 
 
 def _recv_until(sock, buffer, needle, timeout=5.0):

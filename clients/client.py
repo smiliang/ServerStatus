@@ -8,6 +8,7 @@ PASSWORD = "some-hard-to-guess-copy-paste-password"
 INTERVAL = 1 # Update interval
 SSLENABLED = 0
 SSLCERTPATH = "ssl cert file path"
+SSLHOSTNAME = ""
 TRAFFIC_RST_DAY = 1
 
 import calendar
@@ -267,7 +268,7 @@ def connect_server():
 				context.check_hostname = True
 				if SSLCERTPATH:
 					context.load_verify_locations(cafile=SSLCERTPATH)
-				sock = context.wrap_socket(sock, server_hostname=SERVER)
+				sock = context.wrap_socket(sock, server_hostname=SSLHOSTNAME or SERVER)
 			sock.connect(sockaddr)
 			return sock
 		except OSError:

@@ -10,7 +10,7 @@ import subprocess
 import unittest
 from datetime import date
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PSUTIL_AVAILABLE = importlib.util.find_spec("psutil") is not None
@@ -144,6 +144,62 @@ class ClientPsutilTrafficTest(unittest.TestCase):
         with patch.object(self.client, "INTERVAL", 0), \
              patch.object(self.client.psutil, "net_io_counters", return_value={"eth0": SimpleNamespace(bytes_recv=1, bytes_sent=1)}):
             self.assertEqual(self.client.Traffic().get(), (0, 0))
+
+
+class ClientSslHostnameTest(unittest.TestCase):
+    """connect_server() must verify against SSLHOSTNAME, not SERVER,
+    when SSL is enabled and a custom hostname is configured."""
+
+    _ADDR = ("203.0.113.10", 35601)
+
+    def _connect(self, name, ssl_enabled, ssl_hostname, ssl_cert_path=""):
+        if name == "client-psutil" and not PSUTIL_AVAILABLE:
+            self.skipTest("psutil not installed")
+        client = load_client(name)
+        client.SERVER = self._ADDR[0]
+        client.PORT = self._ADDR[1]
+        client.SSLENABLED = ssl_enabled
+        client.SSLHOSTNAME = ssl_hostname
+        client.SSLCERTPATH = ssl_cert_path
+        plain = MagicMock(name="plain")
+        wrapped = MagicMock(name="tls")
+        context = MagicMock(name="context")
+        context.wrap_socket.return_value = wrapped
+        with patch("socket.getaddrinfo",
+                   return_value=[(4, 1, 6, "", self._ADDR)]), \
+             patch("socket.socket", return_value=plain), \
+             patch("ssl.SSLContext", return_value=context) as ssl_context:
+            result = client.connect_server()
+        return result, plain, wrapped, context, ssl_context
+
+    def test_custom_ssl_hostname_used_for_verification(self):
+        for name in ("client", "client-psutil"):
+            with self.subTest(name=name):
+                result, plain, wrapped, context, _ = self._connect(
+                    name, 1, "status.example.test", "/tmp/ca.pem")
+                self.assertIs(result, wrapped)
+                context.wrap_socket.assert_called_once_with(
+                    plain, server_hostname="status.example.test")
+                wrapped.connect.assert_called_once_with(self._ADDR)
+                context.load_verify_locations.assert_called_once_with(cafile="/tmp/ca.pem")
+                self.assertIs(context.check_hostname, True)
+
+    def test_empty_ssl_hostname_falls_back_to_server(self):
+        for name in ("client", "client-psutil"):
+            with self.subTest(name=name):
+                result, plain, wrapped, context, _ = self._connect(name, 1, "")
+                self.assertIs(result, wrapped)
+                context.wrap_socket.assert_called_once_with(
+                    plain, server_hostname=self._ADDR[0])
+
+    def test_ssl_hostname_ignored_when_ssl_disabled(self):
+        for name in ("client", "client-psutil"):
+            with self.subTest(name=name):
+                result, plain, _, _, ssl_context = self._connect(
+                    name, 0, "status.example.test")
+                self.assertIs(result, plain)
+                ssl_context.assert_not_called()
+                plain.connect.assert_called_once_with(self._ADDR)
 
 
 class HashPasswordTest(unittest.TestCase):

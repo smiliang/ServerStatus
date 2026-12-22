@@ -7,6 +7,7 @@ PASSWORD="some-hard-to-guess-copy-paste-password"
 INTERVAL=1 # Update interval
 SSLENABLED=0
 SSLCERTPATH="ssl cert file path"
+SSLHOSTNAME=""
 TRAFFIC_RST_DAY=1
 
 command_exists () {
@@ -171,6 +172,9 @@ if (( SSLENABLED )); then
 		NETCMD=(ncat --ssl --ssl-verify)
 		if [[ -n $SSLCERTPATH && -f $SSLCERTPATH ]]; then
 			NETCMD+=(--ssl-trustfile "$SSLCERTPATH")
+		fi
+		if [[ -n $SSLHOSTNAME ]]; then
+			NETCMD+=(--ssl-servername "$SSLHOSTNAME")
 		fi
 	else
 		echo "SSL enabled but ncat not found, install ncat." >&2
