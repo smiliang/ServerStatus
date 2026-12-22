@@ -1128,12 +1128,12 @@ int main(int argc, const char *argv[])
 	const char *pWebDir = 0;
 	const char *pBindAddr = 0;
 	const char *pEnvFile = 0;
-	bool bVerbose = false;
+	int iVerbose = 0; // argparse OPT_BOOLEAN counts, it does not store a bool
 	int pPort = -1;
 
 	struct argparse_option aOptions[] = {
 		OPT_HELP(),
-		OPT_BOOLEAN('v', "verbose", &bVerbose, "Verbose output", 0),
+		OPT_BOOLEAN('v', "verbose", &iVerbose, "Verbose output", 0),
 		OPT_STRING('c', "config", &pConfigFile, "Config file to use", 0),
 		OPT_STRING('d', "web-dir", &pWebDir, "Location of the web directory", 0),
 		OPT_STRING('b', "bind", &pBindAddr, "Bind to address", 0),
@@ -1179,7 +1179,7 @@ int main(int argc, const char *argv[])
 		str_copy(Config.m_aConfigFile, getenv("SERGATE_CONFIG"), sizeof(Config.m_aConfigFile));
 
 	// Command-line flags win over the environment (process + env file).
-	if(bVerbose)
+	if(iVerbose)
 		Config.m_Verbose = true;
 	else if(env_truthy(getenv("SERGATE_VERBOSE")))
 		Config.m_Verbose = true;

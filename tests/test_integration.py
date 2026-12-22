@@ -91,8 +91,18 @@ def patch_bash_client(source, dest, live_server, user_key):
     return dest
 
 
+# Client config keys: hosts routinely export some of these (e.g. USER on
+# GitHub-hosted runners), and real-environment values win over the env
+# file by design -- so a leaked USER would make the client authenticate
+# as the wrong user. Scrub them so the client.env file is authoritative.
+_CLIENT_ENV_KEYS = ("SERVER", "PORT", "USER", "PASSWORD", "INTERVAL",
+                    "SSLENABLED", "SSLCERTPATH", "SSLHOSTNAME", "TRAFFIC_RST_DAY")
+
+
 def _client_env_for(script):
-    return {**os.environ, "SERVERSTATUS_ENV": str(script.parent / "client.env")}
+    env = {k: v for k, v in os.environ.items() if k not in _CLIENT_ENV_KEYS}
+    env["SERVERSTATUS_ENV"] = str(script.parent / "client.env")
+    return env
 
 
 def wait_for_entry(live_server, user_key, predicate, timeout=30.0):
