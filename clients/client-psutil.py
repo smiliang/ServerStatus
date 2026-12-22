@@ -154,7 +154,29 @@ def get_load():
 		return -1.0
 
 def get_cpu():
-	return psutil.cpu_percent(interval=INTERVAL)
+	# Measure from explicit cpu_times() samples instead of
+	# psutil.cpu_percent(interval=INTERVAL): with INTERVAL <= 0
+	# cpu_percent() switches to non-blocking mode and compares
+	# samples taken microseconds apart, so a single kernel tick
+	# (or a tick attributed to busy time) can report ~100% on an
+	# idle host. The one-second minimum also keeps the sample
+	# window far above the 10 ms kernel tick granularity.
+	before = psutil.cpu_times()
+	time.sleep(max(INTERVAL, 1))
+	after = psutil.cpu_times()
+	deltas = {}
+	for field in after._fields:
+		deltas[field] = max(0.0, getattr(after, field) - getattr(before, field))
+	total = sum(deltas.values())
+	# On Linux guest time is already included in user and
+	# guest_nice in nice; exclude them to avoid double counting.
+	total -= deltas.get("guest", 0.0)
+	total -= deltas.get("guest_nice", 0.0)
+	if total <= 0:
+		return 0.0
+	# Idle is the only non-busy field (iowait counts as busy, as in
+	# client.py and client.sh).
+	return round(max(0.0, min(100.0, 100.0 * (total - deltas.get("idle", 0.0)) / total)), 1)
 
 class Traffic:
 	def __init__(self):

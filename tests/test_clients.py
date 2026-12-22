@@ -149,6 +149,66 @@ class ClientPyVnstatTest(unittest.TestCase):
 
 
 @unittest.skipUnless(PSUTIL_AVAILABLE, "psutil not installed")
+class ClientPsutilCpuTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = load_client("client-psutil")
+
+    @staticmethod
+    def _times(user=0.0, nice=0.0, system=0.0, idle=0.0, iowait=0.0,
+               irq=0.0, softirq=0.0, steal=0.0, guest=0.0, guest_nice=0.0):
+        from collections import namedtuple
+        scputimes = namedtuple(
+            "scputimes",
+            ["user", "nice", "system", "idle", "iowait", "irq", "softirq",
+             "steal", "guest", "guest_nice"])
+        return scputimes(user, nice, system, idle, iowait, irq, softirq,
+                         steal, guest, guest_nice)
+
+    def _cpu(self, before, after, interval=1):
+        samples = iter([before, after])
+        with patch.object(self.client, "INTERVAL", interval), \
+             patch.object(self.client.psutil, "cpu_times",
+                          side_effect=lambda: next(samples)), \
+             patch("time.sleep"):
+            return self.client.get_cpu()
+
+    def test_cpu_idle_system(self):
+        # Reported bug: 8% system / 92% idle reported as ~100%.
+        self.assertEqual(
+            self._cpu(self._times(), self._times(system=8.0, idle=92.0)), 8.0)
+
+    def test_cpu_counts_user_and_iowait_as_busy(self):
+        self.assertEqual(
+            self._cpu(self._times(),
+                      self._times(user=50.0, idle=40.0, iowait=10.0)), 60.0)
+
+    def test_cpu_guest_not_double_counted(self):
+        # guest is already included in user on Linux.
+        self.assertEqual(
+            self._cpu(self._times(),
+                      self._times(user=10.0, idle=90.0, guest=10.0)), 10.0)
+
+    def test_cpu_zero_delta_is_zero(self):
+        # No elapsed ticks must not fall through to 100%.
+        self.assertEqual(
+            self._cpu(self._times(idle=5.0), self._times(idle=5.0)), 0.0)
+
+    def test_cpu_zero_interval_still_blocks(self):
+        # INTERVAL=0 previously made cpu_percent() non-blocking and
+        # flicker to ~100% on idle hosts; the sample window is
+        # clamped to at least one second.
+        sleeps = []
+        samples = iter([self._times(), self._times(system=8.0, idle=92.0)])
+        with patch.object(self.client, "INTERVAL", 0), \
+             patch.object(self.client.psutil, "cpu_times",
+                          side_effect=lambda: next(samples)), \
+             patch("time.sleep", side_effect=lambda seconds: sleeps.append(seconds)):
+            self.assertEqual(self.client.get_cpu(), 8.0)
+        self.assertEqual(sleeps, [1])
+
+
+@unittest.skipUnless(PSUTIL_AVAILABLE, "psutil not installed")
 class ClientPsutilTrafficTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
