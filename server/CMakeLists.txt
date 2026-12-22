@@ -6,6 +6,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT MSVC)
     add_compile_options(-Wall -Wextra -O2)
+    # Keep x86-64 binaries runnable on older CPUs (pre-Haswell / pre-CET).
+    # Newer distro compilers (Ubuntu 25.10+) default to -march=x86-64-v3
+    # with IBT/SHSTK, which older CPUs reject with "Illegal instruction".
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        add_compile_options(-march=x86-64-baseline -fcf-protection=none)
+    endif()
 endif()
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
