@@ -494,4 +494,10 @@ def test_stats_json_served_over_http_after_update(live_server):
     assert web["cpu"] == 37
     assert web["uptime"] == "01:01:01"
     assert web["memory_total"] == 1000
-    assert web["history"] and web["history"][-1]["cpu"] == 37.0
+    # Samples are split out of stats.json into the server's own file,
+    # fetched on demand via the "samples" URL.
+    assert "history" not in web
+    status, _, body = _http_get(live_server["url"] + "/" + web["samples"])
+    assert status == 200
+    samples = json.loads(body)["history"]
+    assert samples and samples[-1]["cpu"] == 37.0

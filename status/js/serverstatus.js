@@ -2,6 +2,7 @@
 var error = 0;
 var d = 0;
 var server_status = new Array();
+var server_samples = new Array(); // index -> "samples" URL from the latest stats.json poll
 var polling = false;
 
 function timeSince(date) {
@@ -72,21 +73,22 @@ function bytesToSize(bytes, precision, si)
 	}
 }
 
-// --- 24h history (server sends one sample per minute for the last hour,
-//     then 5-minute averages in server.history) ---
+// --- 24h history: stats.json carries only a "samples" URL per server.
+//     The samples (1 per minute for the last hour, then 5-minute averages)
+//     are fetched from that file when a row is expanded. ---
 function formatDelay(delayMs) {
 	if (!isFinite(delayMs) || delayMs < 0)
 		return "–";
 	return delayMs < 1000 ? Math.round(delayMs) + " ms" : (delayMs / 1000).toFixed(2) + " s";
 }
 
-function historySamples(server) {
-	if (!server || !Array.isArray(server.history))
+function historySamples(history) {
+	if (!Array.isArray(history))
 		return [];
 	var samples = [];
 	var seen = {};
-	for (var i = 0; i < server.history.length; i++) {
-		var s = server.history[i];
+	for (var i = 0; i < history.length; i++) {
+		var s = history[i];
 		if (!s || !isFinite(s.t) || !isFinite(s.cpu) || !isFinite(s.network_rx) || !isFinite(s.network_tx))
 			continue;
 		seen[s.t] = { t: s.t, cpu: s.cpu, network_rx: s.network_rx, network_tx: s.network_tx,
@@ -193,8 +195,8 @@ function drawHistoryChart(canvas, samples, kind) {
 	}
 }
 
-function updateHistory(ExpandRow, server) {
-	var samples = historySamples(server);
+function updateHistory(ExpandRow, history) {
+	var samples = historySamples(history);
 	var summary = ExpandRow.find("#expand_history_summary")[0];
 	if (summary) {
 		if (!samples.length) {
@@ -228,6 +230,30 @@ function updateHistory(ExpandRow, server) {
 	var delayCanvas = ExpandRow.find("#expand_delay_chart")[0];
 	if (delayCanvas) drawHistoryChart(delayCanvas, samples, "delay");
 }
+
+// Fetch one server's samples and draw its charts. Only called when a row
+// is expanded (or refreshed while it stays expanded); collapsed rows
+// never download their samples.
+function fetchHistory(ExpandRow, index) {
+	var url = server_samples[index];
+	if (!url)
+		return;
+	$.getJSON(url, function(data) {
+		if (data && Array.isArray(data.history))
+			updateHistory(ExpandRow, data.history);
+	}).fail(function() {
+		var summary = ExpandRow.find("#expand_history_summary")[0];
+		if (summary)
+			summary.textContent = "24h history: failed to load samples.";
+	});
+}
+
+// Fetch samples the moment Bootstrap expands a row.
+$("#servers").on("shown.bs.collapse", ".collapse", function() {
+	var match = /^rt(\d+)$/.exec(this.id);
+	if (match)
+		fetchHistory($("#servers #rt" + match[1]), parseInt(match[1], 10));
+});
 
 function uptime() {
 	if (polling)
@@ -317,6 +343,8 @@ function uptime() {
 
 			// Location
 			TableRow.children["location"].textContent = result.servers[i].location;
+			// Samples are fetched on demand from this URL (see fetchHistory).
+			server_samples[i] = result.servers[i].samples;
 			if (!result.servers[i].online4 && !result.servers[i].online6) {
 				if (server_status[i]) {
 					TableRow.children["uptime"].innerHTML = "–";
@@ -334,17 +362,10 @@ function uptime() {
 					TableRow.children["hdd"].children[0].children[0].className = "progress-bar bg-danger";
 					TableRow.children["hdd"].children[0].children[0].style.width = "100%";
 					TableRow.children["hdd"].children[0].children[0].innerHTML = "<small>Down</small>";
-					if(historySamples(result.servers[i]).length) {
-						// Keep the row expandable so the last 24h of history stays visible while offline.
-						TableRow.setAttribute("data-bs-target", "#rt" + i);
-						server_status[i] = true;
-					} else {
-						if(ExpandRow.hasClass("show")) {
-							bootstrap.Collapse.getOrCreateInstance(ExpandRow[0]).hide();
-						}
-						TableRow.setAttribute("data-bs-target", "");
-						server_status[i] = false;
-					}
+					// Stay expandable: whether samples exist is only known
+					// once the row is expanded and its samples are fetched.
+					TableRow.setAttribute("data-bs-target", "#rt" + i);
+					server_status[i] = true;
 				}
 			} else {
 				if (!server_status[i]) {
@@ -453,8 +474,10 @@ function uptime() {
 					ExpandRow[0].children["expand_custom"].textContent = ""
 				}
 			}
-			// 24h history is shown for online and offline servers alike.
-			updateHistory(ExpandRow, result.servers[i]);
+			// Refresh samples only while the row is expanded; collapsed
+			// rows fetch nothing until clicked.
+			if (ExpandRow.hasClass("show"))
+				fetchHistory(ExpandRow, i);
 		};
 
 		d = new Date(result.updated*1000);

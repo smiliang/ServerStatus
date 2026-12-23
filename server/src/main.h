@@ -39,7 +39,7 @@ public:
 			HISTORY_MAX_SAMPLES = 1440,
 			HISTORY_WINDOW_SEC = 24 * 60 * 60,
 			HISTORY_BUCKET_SEC = 60,
-			// stats.json only: keep 1-minute resolution for the last hour,
+			// Sample files only: keep 1-minute resolution for the last hour,
 			// average older samples into 5-minute buckets. The internal
 			// ring and history.json keep the full 1-minute resolution.
 			HISTORY_STATS_RECENT_SEC = 60 * 60,

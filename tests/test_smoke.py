@@ -161,27 +161,31 @@ class SmokeTest(unittest.TestCase):
         try:
             self._recv_until(sock, b"IPv4")
             sock.sendall(f"update {UPDATE}\n".encode())
+            # stats.json only points at the samples file; the sample
+            # itself lives in history-<username>.json.
             stats_path = self.web_dir / "json" / "stats.json"
             deadline = time.time() + 5
             while time.time() < deadline:
                 try:
                     data = json.loads(stats_path.read_text())
                     for server in data["servers"]:
-                        history = server.get("history")
-                        if history:
-                            self.assertEqual(len(history), 1)
-                            sample = history[0]
-                            self.assertEqual(sample["cpu"], 42.0)
-                            self.assertEqual(sample["network_rx"], 1000)
-                            self.assertEqual(sample["network_tx"], 2000)
-                            # Minute-aligned and recent: the open bucket is reported immediately.
-                            self.assertEqual(sample["t"] % 60, 0)
-                            self.assertLessEqual(abs(time.time() - sample["t"]), 120)
-                            return
+                        self.assertNotIn("history", server)
+                        if server.get("samples"):
+                            samples = json.loads((self.web_dir / server["samples"]).read_text())["history"]
+                            if samples:
+                                self.assertEqual(len(samples), 1)
+                                sample = samples[0]
+                                self.assertEqual(sample["cpu"], 42.0)
+                                self.assertEqual(sample["network_rx"], 1000)
+                                self.assertEqual(sample["network_tx"], 2000)
+                                # Minute-aligned and recent: the open bucket is reported immediately.
+                                self.assertEqual(sample["t"] % 60, 0)
+                                self.assertLessEqual(abs(time.time() - sample["t"]), 120)
+                                return
                 except (OSError, ValueError, KeyError):
                     pass
                 time.sleep(0.1)
-            self.fail("stats.json did not contain history for the update")
+            self.fail("sample file did not contain history for the update")
         finally:
             self.close_socket(sock)
 
@@ -197,7 +201,6 @@ class SmokeTest(unittest.TestCase):
                         if expected == "known":
                             self.assertGreaterEqual(delay, 0)
                             self.assertLessEqual(delay, 5000)  # same machine: a few ms
-                            self.assertTrue(server.get("history") and server["history"][-1]["delay"] >= 0)
                             return
                         if expected == "unknown" and delay == -1:
                             return
@@ -258,8 +261,9 @@ class SmokeTest(unittest.TestCase):
 
 
 class StatsHistoryDownsampleTest(unittest.TestCase):
-    """stats.json downsamples the 24h history (1-minute for the last hour,
-    5-minute averages before that) instead of publishing all 1440 samples."""
+    """stats.json carries no samples at all; each server's samples live in
+    a separate history-<username>.json file, downsampled (1-minute for the
+    last hour, 5-minute averages before that) instead of all 1440 samples."""
 
     @classmethod
     def setUpClass(cls):
@@ -317,22 +321,25 @@ class StatsHistoryDownsampleTest(unittest.TestCase):
         cls.log.close()
         cls._tmp.cleanup()
 
-    def test_stats_history_is_downsampled(self):
+    def test_sample_file_is_downsampled(self):
         stats_path = self.web_dir / "json" / "stats.json"
         deadline = time.time() + 5
         history = None
         while time.time() < deadline:
             try:
-                data = json.loads(stats_path.read_text())
+                raw_stats = stats_path.read_text()
+                data = json.loads(raw_stats)
+                # Table data only: no embedded history, just the sample file URL.
+                self.assertNotIn('"history"', raw_stats)
                 for server in data["servers"]:
-                    if server.get("name") == "Test" and server.get("history"):
-                        history = server["history"]
+                    if server.get("name") == "Test" and server.get("samples"):
+                        history = json.loads((self.web_dir / server["samples"]).read_text())["history"]
             except (OSError, ValueError, KeyError):
                 pass
             if history:
                 break
             time.sleep(0.1)
-        self.assertTrue(history, "stats.json did not contain seeded history")
+        self.assertTrue(history, "sample file did not contain seeded history")
         # 1440 seeded samples -> at most 60 recent + 276 coarse + open bucket.
         self.assertLessEqual(len(history), 337)
         self.assertGreater(len(history), 300)

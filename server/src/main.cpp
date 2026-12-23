@@ -424,11 +424,11 @@ static void HistoryStatsEmitGroup(CMain::CClient::CHistorySample *pOut, int *pCo
 	pOut[(*pCount)++] = Sample;
 }
 
-/* Build the history published in stats.json: finalized samples from the
+/* Build the samples published in a server's sample file: finalized samples from the
    last HISTORY_STATS_RECENT_SEC stay at 1-minute resolution, older ones
    are averaged into HISTORY_STATS_COARSE_BUCKET_SEC buckets, and the
    open minute bucket is appended last. This keeps stats.json to at most
-   HISTORY_STATS_MAX_SAMPLES entries per server instead of 1440, while
+   HISTORY_STATS_MAX_SAMPLES entries per sample file instead of 1440, while
    the internal ring and history.json keep full 1-minute resolution. */
 static int HistoryBuildStatsSamples(CMain::CClient *pClient, int64_t Now,
 	CMain::CClient::CHistorySample *pOut, int MaxOut)
@@ -485,6 +485,55 @@ static int HistoryBuildStatsSamples(CMain::CClient *pClient, int64_t Now,
 	if(Count < MaxOut && HistorySampleAt(pClient, pHistory->m_Count, &OpenSample))
 		pOut[Count++] = OpenSample;
 	return Count;
+}
+
+/* Sample files live next to stats.json as history-<username>.json. The
+   username is sanitized so it can never escape that directory. Returns
+   false for usernames that reduce to nothing, "." or "..". */
+static bool json_history_base(const char *pUsername, char *pOut, int OutSize)
+{
+	int Index = 0;
+	if(OutSize <= 0)
+		return false;
+	pOut[0] = 0;
+	for(const unsigned char *p = (const unsigned char *)pUsername; *p; p++)
+	{
+		bool bKeep = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')
+			|| (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' || *p == '-';
+		if(Index + 1 >= OutSize)
+			break;
+		pOut[Index++] = bKeep ? (char)*p : '_';
+	}
+	pOut[Index] = 0;
+	return Index > 0 && str_comp(pOut, ".") != 0 && str_comp(pOut, "..") != 0;
+}
+
+static void HistorySamplePaths(const CConfig *pConfig, const char *pUsername,
+	char *pPath, int PathSize, char *pUrl, int UrlSize)
+{
+	char aBase[128];
+	if(!json_history_base(pUsername, aBase, sizeof(aBase)))
+	{
+		pPath[0] = 0;
+		pUrl[0] = 0;
+		return;
+	}
+	// On-disk path: in the same directory as stats.json.
+	const char *pSlash = strrchr(pConfig->m_aJSONFile, '/');
+	if(pSlash)
+		str_format(pPath, PathSize, "%.*s/history-%s.json", (int)(pSlash - pConfig->m_aJSONFile), pConfig->m_aJSONFile, aBase);
+	else
+		str_format(pPath, PathSize, "history-%s.json", aBase);
+	// URL the frontend fetches: stats.json relative to the web directory.
+	const char *pRelative = pConfig->m_aJSONFile;
+	int WebDirLen = (int)strlen(pConfig->m_aWebDir);
+	if(WebDirLen > 0 && strncmp(pRelative, pConfig->m_aWebDir, WebDirLen) == 0)
+		pRelative += WebDirLen;
+	const char *pRelSlash = strrchr(pRelative, '/');
+	if(pRelSlash)
+		str_format(pUrl, UrlSize, "%.*s/history-%s.json", (int)(pRelSlash - pRelative), pRelative, aBase);
+	else
+		str_format(pUrl, UrlSize, "history-%s.json", aBase);
 }
 
 static void json_copy_string(char *pDst, int DstSize, const json_value &Value)
@@ -662,20 +711,32 @@ void CMain::JSONUpdateThread(void *pUser)
 	{
 		// Each client may carry up to HISTORY_MAX_SAMPLES history entries (~84 bytes each).
 		const int FileCapacity = NET_MAX_CLIENTS * (8192 + CClient::HISTORY_MAX_SAMPLES * 84) + 1024;
+		// Per-server sample files: at most HISTORY_STATS_MAX_SAMPLES entries (~84 bytes each).
+		const int SampleCapacity = NET_MAX_CLIENTS * (1024 + CClient::HISTORY_STATS_MAX_SAMPLES * 84 + 256) + 1024;
 		const int MsgCapacity = NET_MAX_CLIENTS * 256 + 256;
 		char *aFileBuf = (char *)mem_alloc(FileCapacity, 1);
 		char *aHistoryBuf = (char *)mem_alloc(FileCapacity, 1);
+		char *aSamplesBuf = (char *)mem_alloc(SampleCapacity, 1);
 		char *aMsgBuff = (char *)mem_alloc(MsgCapacity, 1);
-		if(!aFileBuf || !aHistoryBuf || !aMsgBuff)
+		struct CSampleFile
+		{
+			char aPath[1024];
+			int m_Offset;
+			int m_Length;
+		} aSampleFiles[NET_MAX_CLIENTS];
+		int SampleFileCount = 0;
+		if(!aFileBuf || !aHistoryBuf || !aSamplesBuf || !aMsgBuff)
 		{
 			mem_free(aFileBuf);
 			mem_free(aHistoryBuf);
+			mem_free(aSamplesBuf);
 			mem_free(aMsgBuff);
 			thread_sleep(1000);
 			continue;
 		}
 		char *pBuf = aFileBuf;
 		char *pMsgBuf = aMsgBuff;
+		char *pSampleBuf = aSamplesBuf;
 		int FileLength = 0;
 		int HistoryLength = 0;
 		bool HistoryDirty = false;
@@ -695,9 +756,40 @@ void CMain::JSONUpdateThread(void *pUser)
 				CMain::CClient::CHistorySample aStatsSamples[CClient::HISTORY_STATS_MAX_SAMPLES];
 				int SampleCount = HistoryBuildStatsSamples(&pClients[i], (int64_t)time(0),
 					aStatsSamples, CClient::HISTORY_STATS_MAX_SAMPLES);
+				char aSamplePath[1024];
+				char aSamplesUrl[1024];
+				HistorySamplePaths(pConfig, pClients[i].m_aUsername,
+					aSamplePath, sizeof(aSamplePath), aSamplesUrl, sizeof(aSamplesUrl));
+				// Build this server's sample file (written after the lock is
+				// released). stats.json only carries the "samples" URL to it.
+				if(aSamplePath[0] && SampleFileCount < NET_MAX_CLIENTS
+					&& SampleCapacity - (pSampleBuf - aSamplesBuf) >= 1024 + SampleCount * 84 + 256)
+				{
+					char aEscapedUsername[256];
+					json_escape(aEscapedUsername, sizeof(aEscapedUsername), pClients[i].m_aUsername);
+					int SampleOffset = (int)(pSampleBuf - aSamplesBuf);
+					str_format(pSampleBuf, SampleCapacity - (pSampleBuf - aSamplesBuf),
+						"{ \"username\": \"%s\", \"history\": [", aEscapedUsername);
+					pSampleBuf += strlen(pSampleBuf);
+					for(int s = 0; s < SampleCount; s++)
+					{
+						const CMain::CClient::CHistorySample &Sample = aStatsSamples[s];
+						str_format(pSampleBuf, SampleCapacity - (pSampleBuf - aSamplesBuf),
+							"%s{\"t\":%lld,\"cpu\":%.1f,\"network_rx\":%lld,\"network_tx\":%lld,\"delay\":%lld}",
+							s ? ", " : "", (long long)Sample.m_Time, Sample.m_Cpu, (long long)Sample.m_NetworkRx, (long long)Sample.m_NetworkTx, (long long)Sample.m_Delay);
+						pSampleBuf += strlen(pSampleBuf);
+					}
+					str_format(pSampleBuf, SampleCapacity - (pSampleBuf - aSamplesBuf),
+						"], \"updated\": \"%lld\" }", (long long)time(0));
+					pSampleBuf += strlen(pSampleBuf);
+					str_copy(aSampleFiles[SampleFileCount].aPath, aSamplePath, sizeof(aSampleFiles[SampleFileCount].aPath));
+					aSampleFiles[SampleFileCount].m_Offset = SampleOffset;
+					aSampleFiles[SampleFileCount].m_Length = (int)(pSampleBuf - aSamplesBuf) - SampleOffset;
+					++SampleFileCount;
+				}
 				// reserve room for one full entry plus the trailer so
 				// str_format never truncates into malformed JSON
-				if(FileCapacity - (pBuf - aFileBuf) < 8192 + SampleCount * 84 + 256)
+				if(FileCapacity - (pBuf - aFileBuf) < 8192 + 256)
 					break;
 
 				char aEscapedName[1024];
@@ -727,8 +819,8 @@ void CMain::JSONUpdateThread(void *pUser)
 					char aEscapedCustom[4096];
 					json_escape(aEscapedCustom, sizeof(aEscapedCustom), pClients[i].m_Stats.m_aCustom);
 
-					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": %s, \"online6\": %s, \"uptime\": \"%s\", \"load\": %.2f, \"network_rx\": %" PRId64 ", \"network_tx\": %" PRId64 ", \"network_in\": %" PRId64 ", \"network_out\": %" PRId64 ", \"traffic_rst_day\": %" PRId64 ", \"cpu\": %d, \"delay\": %" PRId64 ", \"memory_total\": %" PRId64 ", \"memory_used\": %" PRId64 ", \"swap_total\": %" PRId64 ", \"swap_used\": %" PRId64 ", \"hdd_total\": %" PRId64 ", \"hdd_used\": %" PRId64 ", \"custom\": \"%s\", \"history\": [",
-						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation, pClients[i].m_Stats.m_Online4 ? "true" : "false", pClients[i].m_Stats.m_Online6 ? "true" : "false",	aUptime, pClients[i].m_Stats.m_Load, pClients[i].m_Stats.m_NetworkRx, pClients[i].m_Stats.m_NetworkTx, pClients[i].m_Stats.m_NetworkIn, pClients[i].m_Stats.m_NetworkOut, pClients[i].m_Stats.m_TrafficRstDay, (int)pClients[i].m_Stats.m_CPU, pClients[i].m_Stats.m_Delay, pClients[i].m_Stats.m_MemTotal, pClients[i].m_Stats.m_MemUsed, pClients[i].m_Stats.m_SwapTotal, pClients[i].m_Stats.m_SwapUsed, pClients[i].m_Stats.m_HDDTotal, pClients[i].m_Stats.m_HDDUsed, aEscapedCustom);
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": %s, \"online6\": %s, \"uptime\": \"%s\", \"load\": %.2f, \"network_rx\": %" PRId64 ", \"network_tx\": %" PRId64 ", \"network_in\": %" PRId64 ", \"network_out\": %" PRId64 ", \"traffic_rst_day\": %" PRId64 ", \"cpu\": %d, \"delay\": %" PRId64 ", \"memory_total\": %" PRId64 ", \"memory_used\": %" PRId64 ", \"swap_total\": %" PRId64 ", \"swap_used\": %" PRId64 ", \"hdd_total\": %" PRId64 ", \"hdd_used\": %" PRId64 ", \"custom\": \"%s\", \"samples\": \"%s\" }",
+						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation, pClients[i].m_Stats.m_Online4 ? "true" : "false", pClients[i].m_Stats.m_Online6 ? "true" : "false",	aUptime, pClients[i].m_Stats.m_Load, pClients[i].m_Stats.m_NetworkRx, pClients[i].m_Stats.m_NetworkTx, pClients[i].m_Stats.m_NetworkIn, pClients[i].m_Stats.m_NetworkOut, pClients[i].m_Stats.m_TrafficRstDay, (int)pClients[i].m_Stats.m_CPU, pClients[i].m_Stats.m_Delay, pClients[i].m_Stats.m_MemTotal, pClients[i].m_Stats.m_MemUsed, pClients[i].m_Stats.m_SwapTotal, pClients[i].m_Stats.m_SwapUsed, pClients[i].m_Stats.m_HDDTotal, pClients[i].m_Stats.m_HDDUsed, aEscapedCustom, aSamplesUrl);
 					pBuf += strlen(pBuf);
 
 					pClients[i].m_clientObserver.setIpv4Online(pClients[i].m_Stats.m_Online4);
@@ -737,21 +829,13 @@ void CMain::JSONUpdateThread(void *pUser)
 				}
 				else
 				{
-					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": false, \"online6\": false, \"history\": [",
-						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation);
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "{ \"name\": \"%s\", \"type\": \"%s\", \"host\": \"%s\", \"location\": \"%s\", \"online4\": false, \"online6\": false, \"samples\": \"%s\" }",
+						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation, aSamplesUrl);
 					pBuf += strlen(pBuf);
 				}
-				// 24h history, oldest first, downsampled as described in
-				// HistoryBuildStatsSamples; the open minute bucket is
-				// included so the page shows data before the first minute elapses.
-				for(int s = 0; s < SampleCount; s++)
-				{
-					const CMain::CClient::CHistorySample &Sample = aStatsSamples[s];
-					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "%s{\"t\":%lld,\"cpu\":%.1f,\"network_rx\":%lld,\"network_tx\":%lld,\"delay\":%lld}",
-						s ? ", " : "", (long long)Sample.m_Time, Sample.m_Cpu, (long long)Sample.m_NetworkRx, (long long)Sample.m_NetworkTx, (long long)Sample.m_Delay);
-					pBuf += strlen(pBuf);
-				}
-				str_format(pBuf, FileCapacity - (pBuf - aFileBuf), " ] },\n");
+				// The entry ends here: samples are written to the server's
+				// own history-<username>.json file, fetched on demand.
+				str_format(pBuf, FileCapacity - (pBuf - aFileBuf), ",\n");
 				pBuf += strlen(pBuf);
 				HasEntry = true;
 
@@ -831,6 +915,7 @@ void CMain::JSONUpdateThread(void *pUser)
 			dbg_msg("main", "Couldn't open %s", aJSONFileTmp);
 			mem_free(aFileBuf);
 			mem_free(aHistoryBuf);
+			mem_free(aSamplesBuf);
 			mem_free(aMsgBuff);
 			thread_sleep(1000);
 			continue;
@@ -856,11 +941,29 @@ void CMain::JSONUpdateThread(void *pUser)
 				dbg_msg("main", "Couldn't open %s", aHistoryFileTmp);
 		}
 
+		// Per-server sample files, built under the lock above.
+		for(int f = 0; f < SampleFileCount; f++)
+		{
+			char aSampleFileTmp[1024];
+			str_format(aSampleFileTmp, sizeof(aSampleFileTmp), "%s~", aSampleFiles[f].aPath);
+			IOHANDLE SampleFile = io_open(aSampleFileTmp, IOFLAG_WRITE);
+			if(SampleFile)
+			{
+				io_write(SampleFile, aSamplesBuf + aSampleFiles[f].m_Offset, aSampleFiles[f].m_Length);
+				io_flush(SampleFile);
+				io_close(SampleFile);
+				fs_rename(aSampleFileTmp, aSampleFiles[f].aPath);
+			}
+			else
+				dbg_msg("main", "Couldn't open %s", aSampleFileTmp);
+		}
+
 		if (pMsgBuf - aMsgBuff > 0) {
 			m_pJSONUpdateThreadData->pMsgBot->sendMessage(aMsgBuff);
 		}
 		mem_free(aFileBuf);
 		mem_free(aHistoryBuf);
+		mem_free(aSamplesBuf);
 		mem_free(aMsgBuff);
 		thread_sleep(1000);
 	}

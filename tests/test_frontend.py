@@ -35,7 +35,7 @@ globalThis.document = {
 	querySelectorAll: function() { return []; },
 };
 const noop = function() {};
-globalThis.$ = function() { return { html: noop, remove: noop, append: noop, each: noop }; };
+globalThis.$ = function() { return { html: noop, remove: noop, append: noop, each: noop, on: noop }; };
 globalThis.$.getJSON = function() { return { fail: noop }; };
 globalThis.setInterval = noop;
 
@@ -96,7 +96,7 @@ globalThis.document = {
 	querySelectorAll: function() { return []; },
 };
 const noop = function() {};
-globalThis.$ = function() { return { html: noop, remove: noop, append: noop, each: noop }; };
+globalThis.$ = function() { return { html: noop, remove: noop, append: noop, each: noop, on: noop }; };
 globalThis.$.getJSON = function() { return { fail: noop }; };
 globalThis.setInterval = noop;
 
@@ -114,9 +114,8 @@ process.stdout.write(summary.textContent);
 @unittest.skipUnless(HAS_NODE, "node is not installed")
 class HistorySummaryTest(unittest.TestCase):
 	def _summary(self, history):
-		server = {"history": history}
 		proc = subprocess.run(
-			["node", "-e", NODE_SUMMARY_LOADER, str(APP_JS), json.dumps(server)],
+			["node", "-e", NODE_SUMMARY_LOADER, str(APP_JS), json.dumps(history)],
 			capture_output=True, text=True, timeout=30,
 		)
 		self.assertEqual(proc.returncode, 0, proc.stderr)
