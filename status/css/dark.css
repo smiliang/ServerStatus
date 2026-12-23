@@ -1,27 +1,107 @@
-body { background: #222 url('../img/dark.png'); color: #fff; }
-.navbar { min-height: 40px; }
-.navbar-brand { color: #FFF !important; padding: 10px; font-size: 20px; }
+/* Dark theme: one slate palette with a single elevation step per surface
+   (page < navbar < card < row hover), soft off-white text instead of pure
+   white, and Bootstrap component variables remapped so the navbar, dropdown,
+   table and progress bars stay inside the same colour family. */
+:root {
+	color-scheme: dark;
+	--ss-bg: #14171c;
+	--ss-nav: #0f1216;
+	--ss-surface: #1b2027;
+	--ss-surface-hover: #262d37;
+	--ss-border: rgba(255, 255, 255, 0.08);
+	--ss-border-strong: rgba(255, 255, 255, 0.16);
+	--ss-text: #d8dee6;
+	--ss-heading: #f1f4f8;
+	--ss-muted: #8b96a5;
+	--bs-body-color: var(--ss-text);
+	--bs-body-bg: var(--ss-bg);
+	--bs-heading-color: var(--ss-heading);
+	--bs-link-color: #6ea8fe;
+	--bs-link-hover-color: #9ec5fe;
+	--bs-link-color-rgb: 110, 168, 254;
+	--bs-link-hover-color-rgb: 158, 197, 254;
+}
+
+body {
+	color: var(--ss-text);
+	background-color: var(--ss-bg);
+	background-image:
+		radial-gradient(1100px 420px at 50% -140px, rgba(110, 168, 254, 0.07), rgba(110, 168, 254, 0) 70%),
+		linear-gradient(180deg, #191e25 0%, rgba(20, 23, 28, 0) 480px);
+	background-repeat: no-repeat;
+}
+
+.navbar {
+	min-height: 40px;
+	/* bg-dark is !important and resolves through --bs-dark-rgb, so recolour
+	   it via the variable instead of fighting the utility class. */
+	--bs-dark-rgb: 15, 18, 22;
+	--bs-navbar-color: rgba(216, 222, 230, 0.72);
+	--bs-navbar-hover-color: #f1f4f8;
+	--bs-navbar-active-color: #f1f4f8;
+	--bs-navbar-brand-color: var(--ss-heading);
+	--bs-navbar-brand-hover-color: #ffffff;
+	--bs-navbar-toggler-icon-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3e%3cpath stroke='rgba%28216, 222, 230, 0.75%29' stroke-linecap='round' stroke-miterlimit='10' stroke-width='2' d='M4 7h22M4 15h22M4 23h22'/%3e%3c/svg%3e");
+	--bs-navbar-toggler-border-color: rgba(255, 255, 255, 0.12);
+	background-color: var(--ss-nav);
+	border-bottom: 1px solid var(--ss-border);
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+.navbar-brand { padding: 10px; font-size: 20px; }
 .dropdown .dropdown-toggle { padding-bottom: 10px; padding-top: 10px; }
-.dropdown-menu > li > a { color: #FFF !important; background-color: #222222 !important; }
-.dropdown-menu > li > a:hover { color: #FFF !important; background: #000 !important; }
-.dropdown-menu { background: #222 !important; background-color: #222222 !important; }
-.navbar-dark { background-color: #1B1B1B; border-color: #252525; }
-.content { background: #222; padding: 20px; border-radius: 5px; border: 1px #000 solid; -webkit-box-shadow: 0 1px 10px rgba(0, 0, 0, .1); -moz-box-shadow: 0 1px 10px rgba(0, 0, 0, .1); box-shadow: 0 1px 10px rgba(0, 0, 0, .1); margin-bottom: 20px; }
-.table { background: #000; margin-bottom: 0; border-collapse: collapse; border-radius: 3px; }
+
+.dropdown-menu {
+	--bs-dropdown-bg: var(--ss-surface);
+	--bs-dropdown-color: var(--ss-text);
+	--bs-dropdown-border-color: var(--ss-border-strong);
+	--bs-dropdown-border-radius: 8px;
+	--bs-dropdown-inner-border-radius: 6px;
+	--bs-dropdown-box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+	--bs-dropdown-link-color: var(--ss-text);
+	--bs-dropdown-link-hover-color: var(--ss-heading);
+	--bs-dropdown-link-hover-bg: var(--ss-surface-hover);
+	--bs-dropdown-link-active-color: var(--ss-heading);
+	--bs-dropdown-link-active-bg: var(--ss-surface-hover);
+	--bs-dropdown-link-disabled-color: var(--ss-muted);
+	--bs-dropdown-divider-bg: var(--ss-border);
+	padding: 0.375rem;
+}
+
+.content { background: var(--ss-surface); padding: 20px; border-radius: 8px; border: 1px solid var(--ss-border); box-shadow: 0 2px 14px rgba(0, 0, 0, 0.35); margin-bottom: 20px; }
+
+.table {
+	--bs-table-color: var(--ss-text);
+	--bs-table-striped-color: var(--ss-text);
+	--bs-table-hover-color: var(--ss-heading);
+	--bs-table-active-color: var(--ss-heading);
+	--bs-table-bg: transparent;
+	--bs-table-striped-bg: transparent;
+	--bs-table-hover-bg: transparent;
+	--bs-table-active-bg: transparent;
+	--bs-table-border-color: var(--ss-border);
+	background: transparent;
+	margin-bottom: 0;
+	border-collapse: collapse;
+}
 .table th { text-align: center; }
-.table-striped tbody > tr.even > td, .table-striped tbody > tr.even > th { background-color: #2F2F2F; }
-.table-striped tbody > tr.odd > td, .table-striped tbody > tr.odd > th { background-color: #000; }
-.table td { text-align: center; border-color: #2F2F2F; }
-.progress { margin-bottom: 0; background: #222; }
-.table-hover > tbody > tr:hover > td { background: #414141; }
-tr.even.expandRow > :hover { background: #2F2F2F !important; }
-tr.odd.expandRow > :hover { background: #000 !important; }
+.table td { text-align: center; }
+.table thead th { color: var(--ss-muted); font-weight: 600; border-bottom: 1px solid var(--ss-border-strong); }
+.table-striped tbody > tr.even > td, .table-striped tbody > tr.even > th { background-color: rgba(255, 255, 255, 0.035); }
+.progress { margin-bottom: 0; background-color: rgba(255, 255, 255, 0.09); }
+.progress-bar.bg-warning { color: #14171c; }
+.table-hover > tbody > tr:hover > td { background: rgba(255, 255, 255, 0.07); }
+tr.even.expandRow > :hover { background-color: rgba(255, 255, 255, 0.035) !important; }
+tr.odd.expandRow > :hover { background-color: rgba(255, 255, 255, 0) !important; }
 .expandRow > td { padding: 0 !important; border-top: 0px !important; }
 #expand_history { text-align: left; padding: 6px 12px 10px; }
 #expand_history_summary { font-weight: 600; margin-bottom: 6px; }
 #expand_history canvas { display: block; width: 100%; height: 120px; margin-bottom: 6px; }
 #expand_history_legend { font-size: 12px; opacity: 0.8; }
 #cpu, #ram, #hdd, #network { min-width: 55px; max-width: 100px; }
+#updated { color: var(--ss-muted); font-size: 0.85rem; }
+
+.alert-danger { color: #f0a3aa; background-color: rgba(220, 53, 69, 0.12); border-color: rgba(220, 53, 69, 0.35); }
+::selection { background: rgba(110, 168, 254, 0.35); }
 
 @media only screen and (max-width: 992px) {
 	#host, tr td:nth-child(5)			{ display:none; visibility:hidden; }
