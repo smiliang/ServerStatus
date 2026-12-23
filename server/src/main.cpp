@@ -409,10 +409,82 @@ static bool HistorySampleAt(CMain::CClient *pClient, int Index, CMain::CClient::
 	return false;
 }
 
-static int HistorySampleCount(CMain::CClient *pClient)
+static void HistoryStatsEmitGroup(CMain::CClient::CHistorySample *pOut, int *pCount, int MaxOut,
+	int64_t GroupTime, double CpuSum, int64_t RxSum, int64_t TxSum,
+	int64_t DelaySum, int DelayCount, int GroupCount)
+{
+	if(GroupCount <= 0 || *pCount >= MaxOut)
+		return;
+	CMain::CClient::CHistorySample Sample;
+	Sample.m_Time = GroupTime;
+	Sample.m_Cpu = CpuSum / GroupCount;
+	Sample.m_NetworkRx = RxSum / GroupCount;
+	Sample.m_NetworkTx = TxSum / GroupCount;
+	Sample.m_Delay = DelayCount > 0 ? DelaySum / DelayCount : -1;
+	pOut[(*pCount)++] = Sample;
+}
+
+/* Build the history published in stats.json: finalized samples from the
+   last HISTORY_STATS_RECENT_SEC stay at 1-minute resolution, older ones
+   are averaged into HISTORY_STATS_COARSE_BUCKET_SEC buckets, and the
+   open minute bucket is appended last. This keeps stats.json to at most
+   HISTORY_STATS_MAX_SAMPLES entries per server instead of 1440, while
+   the internal ring and history.json keep full 1-minute resolution. */
+static int HistoryBuildStatsSamples(CMain::CClient *pClient, int64_t Now,
+	CMain::CClient::CHistorySample *pOut, int MaxOut)
 {
 	CMain::CClient::CHistory *pHistory = &pClient->m_History;
-	return pHistory->m_Count + ((pHistory->m_BucketTime != 0 && pHistory->m_BucketCount > 0) ? 1 : 0);
+	int64_t Cutoff = Now - CMain::CClient::HISTORY_STATS_RECENT_SEC;
+	int Count = 0;
+	bool bGroupOpen = false;
+	int64_t GroupTime = 0;
+	double CpuSum = 0;
+	int64_t RxSum = 0;
+	int64_t TxSum = 0;
+	int64_t DelaySum = 0;
+	int DelayCount = 0;
+	int GroupCount = 0;
+	for(int i = 0; i < pHistory->m_Count; i++)
+	{
+		CMain::CClient::CHistorySample Sample =
+			pHistory->m_aSamples[(pHistory->m_Head + i) % CMain::CClient::HISTORY_MAX_SAMPLES];
+		if(Sample.m_Time >= Cutoff)
+		{
+			HistoryStatsEmitGroup(pOut, &Count, MaxOut, GroupTime, CpuSum, RxSum, TxSum, DelaySum, DelayCount, GroupCount);
+			bGroupOpen = false;
+			GroupCount = 0;
+			if(Count < MaxOut)
+				pOut[Count++] = Sample;
+			continue;
+		}
+		int64_t Bucket = Sample.m_Time - Sample.m_Time % CMain::CClient::HISTORY_STATS_COARSE_BUCKET_SEC;
+		if(!bGroupOpen || Bucket != GroupTime)
+		{
+			HistoryStatsEmitGroup(pOut, &Count, MaxOut, GroupTime, CpuSum, RxSum, TxSum, DelaySum, DelayCount, GroupCount);
+			bGroupOpen = true;
+			GroupTime = Bucket;
+			CpuSum = 0;
+			RxSum = 0;
+			TxSum = 0;
+			DelaySum = 0;
+			DelayCount = 0;
+			GroupCount = 0;
+		}
+		CpuSum += Sample.m_Cpu;
+		RxSum += Sample.m_NetworkRx;
+		TxSum += Sample.m_NetworkTx;
+		if(Sample.m_Delay >= 0)
+		{
+			DelaySum += Sample.m_Delay;
+			++DelayCount;
+		}
+		++GroupCount;
+	}
+	HistoryStatsEmitGroup(pOut, &Count, MaxOut, GroupTime, CpuSum, RxSum, TxSum, DelaySum, DelayCount, GroupCount);
+	CMain::CClient::CHistorySample OpenSample;
+	if(Count < MaxOut && HistorySampleAt(pClient, pHistory->m_Count, &OpenSample))
+		pOut[Count++] = OpenSample;
+	return Count;
 }
 
 static void json_copy_string(char *pDst, int DstSize, const json_value &Value)
@@ -620,7 +692,9 @@ void CMain::JSONUpdateThread(void *pUser)
 				if(!pClients[i].m_Active || pClients[i].m_Disabled)
 					continue;
 				HistoryPrune(&pClients[i], (int64_t)time(0));
-				int SampleCount = HistorySampleCount(&pClients[i]);
+				CMain::CClient::CHistorySample aStatsSamples[CClient::HISTORY_STATS_MAX_SAMPLES];
+				int SampleCount = HistoryBuildStatsSamples(&pClients[i], (int64_t)time(0),
+					aStatsSamples, CClient::HISTORY_STATS_MAX_SAMPLES);
 				// reserve room for one full entry plus the trailer so
 				// str_format never truncates into malformed JSON
 				if(FileCapacity - (pBuf - aFileBuf) < 8192 + SampleCount * 84 + 256)
@@ -667,14 +741,13 @@ void CMain::JSONUpdateThread(void *pUser)
 						aEscapedName, aEscapedType, aEscapedHost, aEscapedLocation);
 					pBuf += strlen(pBuf);
 				}
-				// 24h history, oldest first; the open minute bucket is included
-				// so the page shows data before the first minute elapses.
+				// 24h history, oldest first, downsampled as described in
+				// HistoryBuildStatsSamples; the open minute bucket is
+				// included so the page shows data before the first minute elapses.
 				for(int s = 0; s < SampleCount; s++)
 				{
-					CMain::CClient::CHistorySample Sample;
-					if(!HistorySampleAt(&pClients[i], s, &Sample))
-						break;
-					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "%s{ \"t\": %lld, \"cpu\": %.1f, \"network_rx\": %lld, \"network_tx\": %lld, \"delay\": %lld }",
+					const CMain::CClient::CHistorySample &Sample = aStatsSamples[s];
+					str_format(pBuf, FileCapacity - (pBuf - aFileBuf), "%s{\"t\":%lld,\"cpu\":%.1f,\"network_rx\":%lld,\"network_tx\":%lld,\"delay\":%lld}",
 						s ? ", " : "", (long long)Sample.m_Time, Sample.m_Cpu, (long long)Sample.m_NetworkRx, (long long)Sample.m_NetworkTx, (long long)Sample.m_Delay);
 					pBuf += strlen(pBuf);
 				}
@@ -735,7 +808,7 @@ void CMain::JSONUpdateThread(void *pUser)
 						if(!HistorySampleAt(&pClients[i], s, &Sample) || Sample.m_Time != pClients[i].m_History.m_aSamples[(pClients[i].m_History.m_Head + s) % CClient::HISTORY_MAX_SAMPLES].m_Time)
 							break;
 						// Only finalized samples are persisted, not the open bucket.
-						str_format(pHistBuf, FileCapacity - (pHistBuf - aHistoryBuf), "%s{ \"t\": %lld, \"cpu\": %.1f, \"network_rx\": %lld, \"network_tx\": %lld, \"delay\": %lld }",
+						str_format(pHistBuf, FileCapacity - (pHistBuf - aHistoryBuf), "%s{\"t\":%lld,\"cpu\":%.1f,\"network_rx\":%lld,\"network_tx\":%lld,\"delay\":%lld}",
 							s ? ", " : "", (long long)Sample.m_Time, Sample.m_Cpu, (long long)Sample.m_NetworkRx, (long long)Sample.m_NetworkTx, (long long)Sample.m_Delay);
 						pHistBuf += strlen(pHistBuf);
 					}

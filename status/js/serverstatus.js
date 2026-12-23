@@ -72,7 +72,8 @@ function bytesToSize(bytes, precision, si)
 	}
 }
 
-// --- 24h history (server sends one sample per minute in server.history) ---
+// --- 24h history (server sends one sample per minute for the last hour,
+//     then 5-minute averages in server.history) ---
 function formatDelay(delayMs) {
 	if (!isFinite(delayMs) || delayMs < 0)
 		return "–";
@@ -200,19 +201,24 @@ function updateHistory(ExpandRow, server) {
 			summary.textContent = "24h history: no samples yet — data appears after the first update and fills in per minute.";
 		} else {
 			var cpuSum = 0, cpuMax = 0, rxSum = 0, txSum = 0, trafficTotal = 0;
-			var delaySum = 0, delayMax = 0, delayCount = 0;
-			samples.forEach(function(s) {
-				cpuSum += s.cpu; cpuMax = Math.max(cpuMax, s.cpu);
-				rxSum += s.network_rx; txSum += s.network_tx;
-				trafficTotal += (s.network_rx + s.network_tx) * 60;
-				if (s.delay >= 0) { delaySum += s.delay; delayMax = Math.max(delayMax, s.delay); delayCount++; }
+			var delaySum = 0, delayMax = 0, delayWeight = 0, weightTotal = 0;
+			// Weight each sample by the span it represents: the gap to the
+			// next sample (capped at a 5-minute bucket), so the recent
+			// 1-minute samples do not outweigh the older 5-minute ones.
+			samples.forEach(function(s, i) {
+				var weight = i + 1 < samples.length ? Math.min(samples[i + 1].t - s.t, 300) : 60;
+				weightTotal += weight;
+				cpuSum += s.cpu * weight; cpuMax = Math.max(cpuMax, s.cpu);
+				rxSum += s.network_rx * weight; txSum += s.network_tx * weight;
+				trafficTotal += (s.network_rx + s.network_tx) * weight;
+				if (s.delay >= 0) { delaySum += s.delay * weight; delayMax = Math.max(delayMax, s.delay); delayWeight += weight; }
 			});
 			var hours = ((samples[samples.length - 1].t - samples[0].t) / 3600).toFixed(1);
 			summary.textContent = "Last 24h (" + samples.length + " sample" + (samples.length === 1 ? "" : "s") +
-				", covering " + hours + "h): CPU avg " + (cpuSum / samples.length).toFixed(1) + "%, peak " + cpuMax.toFixed(1) +
-				"% · Traffic avg ↓ " + bytesToSize(rxSum / samples.length, 1) + "/s, ↑ " + bytesToSize(txSum / samples.length, 1) +
+				", covering " + hours + "h): CPU avg " + (cpuSum / weightTotal).toFixed(1) + "%, peak " + cpuMax.toFixed(1) +
+				"% · Traffic avg ↓ " + bytesToSize(rxSum / weightTotal, 1) + "/s, ↑ " + bytesToSize(txSum / weightTotal, 1) +
 				"/s · ≈ " + bytesToSize(trafficTotal, 2) + " total · Delay (one-way) " +
-				(delayCount ? "avg " + formatDelay(delaySum / delayCount) + ", peak " + formatDelay(delayMax) : "–");
+				(delayWeight ? "avg " + formatDelay(delaySum / delayWeight) + ", peak " + formatDelay(delayMax) : "–");
 		}
 	}
 	var cpuCanvas = ExpandRow.find("#expand_cpu_chart")[0];

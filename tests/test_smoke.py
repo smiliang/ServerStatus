@@ -257,5 +257,103 @@ class SmokeTest(unittest.TestCase):
         self.assertIsNone(self.server.poll(), "sergate exited after a good reload")
 
 
+class StatsHistoryDownsampleTest(unittest.TestCase):
+    """stats.json downsamples the 24h history (1-minute for the last hour,
+    5-minute averages before that) instead of publishing all 1440 samples."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not BINARY.is_file():
+            raise unittest.SkipTest(f"sergate binary not found at {BINARY}; build it first")
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name)
+        cls.web_dir = cls.root / "status"
+        (cls.web_dir / "json").mkdir(parents=True)
+        cls.config_path = cls.root / "config.json"
+        cls.config_path.write_text(CONFIG)
+        # Seed a full 24h of 1-minute samples: flat zeros in the old part,
+        # one known 5-minute group 2h ago, 42% CPU in the recent hour.
+        now = int(time.time())
+        base = now - now % 60  # minute-aligned, as the server writes them
+        bucket_start = (now // 300) * 300 - 7200
+        samples = []
+        for offset in range(1440):
+            ts = base - (1439 - offset) * 60
+            cpu, rx, tx, delay = 42.0, 1000, 2000, 12
+            if bucket_start <= ts < bucket_start + 300:
+                k = (ts - bucket_start) // 60 + 1  # 1..5 within the group
+                cpu, rx, tx, delay = float(k * 10), k * 100, k * 10, k
+            elif ts < now - 3600:
+                cpu, rx, tx, delay = 0.0, 0, 0, -1
+            samples.append({"t": ts, "cpu": cpu, "network_rx": rx,
+                            "network_tx": tx, "delay": delay})
+        (cls.web_dir / "json" / "history.json").write_text(json.dumps(
+            {"servers": [{"username": "s01", "history": samples}]}))
+        cls.port = free_port()
+        cls.log = open(cls.root / "server.log", "w")
+        cls.server = subprocess.Popen(
+            [str(BINARY), "-c", str(cls.config_path), "-d", str(cls.web_dir),
+             "-p", str(cls.port), "-v"],
+            stdout=cls.log, stderr=cls.log, text=True)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if cls.server.poll() is not None:
+                break
+            try:
+                with socket.create_connection(("127.0.0.1", cls.port), timeout=2):
+                    return
+            except OSError:
+                time.sleep(0.1)
+        raise AssertionError(f"sergate did not start; see {cls.root / 'server.log'}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.terminate()
+        try:
+            cls.server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            cls.server.kill()
+            cls.server.wait(timeout=5)
+        cls.log.close()
+        cls._tmp.cleanup()
+
+    def test_stats_history_is_downsampled(self):
+        stats_path = self.web_dir / "json" / "stats.json"
+        deadline = time.time() + 5
+        history = None
+        while time.time() < deadline:
+            try:
+                data = json.loads(stats_path.read_text())
+                for server in data["servers"]:
+                    if server.get("name") == "Test" and server.get("history"):
+                        history = server["history"]
+            except (OSError, ValueError, KeyError):
+                pass
+            if history:
+                break
+            time.sleep(0.1)
+        self.assertTrue(history, "stats.json did not contain seeded history")
+        # 1440 seeded samples -> at most 60 recent + 276 coarse + open bucket.
+        self.assertLessEqual(len(history), 337)
+        self.assertGreater(len(history), 300)
+        times = [s["t"] for s in history]
+        self.assertEqual(times, sorted(set(times)))
+        # Coarse buckets are epoch-aligned 5-minute averages; the recent
+        # hour stays at 1-minute spacing. Gaps are 60-300s only.
+        for prev, cur in zip(times, times[1:]):
+            self.assertIn(cur - prev, (60, 120, 180, 240, 300))
+        by_time = {s["t"]: s for s in history}
+        group = by_time.get((int(time.time()) // 300) * 300 - 7200)
+        self.assertIsNotNone(group)
+        self.assertEqual(group["cpu"], 30.0)  # mean of 10, 20, 30, 40, 50
+        self.assertEqual(group["network_rx"], 300)  # mean of 100..500
+        self.assertEqual(group["network_tx"], 30)  # mean of 10..50
+        self.assertEqual(group["delay"], 3)  # mean of 1..5
+        recent = by_time.get((int(time.time()) // 60) * 60 - 300)
+        self.assertIsNotNone(recent)
+        self.assertEqual(recent["cpu"], 42.0)
+        self.assertEqual(recent["network_rx"], 1000)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -84,5 +84,68 @@ class BytesToSizeTest(unittest.TestCase):
 				self.assertEqual(got, expected)
 
 
+
+NODE_SUMMARY_LOADER = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+globalThis.window = {};
+globalThis.document = {
+	cookie: "",
+	getElementsByTagName: function() { return []; },
+	querySelectorAll: function() { return []; },
+};
+const noop = function() {};
+globalThis.$ = function() { return { html: noop, remove: noop, append: noop, each: noop }; };
+globalThis.$.getJSON = function() { return { fail: noop }; };
+globalThis.setInterval = noop;
+
+vm.runInThisContext(fs.readFileSync(process.argv[1], "utf8"), { filename: process.argv[1] });
+
+const summary = { textContent: "" };
+const ExpandRow = {
+	find: function(selector) { return selector === "#expand_history_summary" ? [summary] : []; },
+};
+updateHistory(ExpandRow, JSON.parse(process.argv[2]));
+process.stdout.write(summary.textContent);
+"""
+
+
+@unittest.skipUnless(HAS_NODE, "node is not installed")
+class HistorySummaryTest(unittest.TestCase):
+	def _summary(self, history):
+		server = {"history": history}
+		proc = subprocess.run(
+			["node", "-e", NODE_SUMMARY_LOADER, str(APP_JS), json.dumps(server)],
+			capture_output=True, text=True, timeout=30,
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr)
+		return proc.stdout
+
+	def test_downsampled_samples_are_weighted_by_span(self):
+		# Weights: 60s, 300s (5-minute sample), 60s (last sample).
+		# Unweighted CPU average would be 40.0%; weighted is 22.9%.
+		history = [
+			{"t": 1000, "cpu": 10, "network_rx": 100, "network_tx": 0, "delay": -1},
+			{"t": 1060, "cpu": 10, "network_rx": 100, "network_tx": 0, "delay": -1},
+			{"t": 1360, "cpu": 100, "network_rx": 1000, "network_tx": 0, "delay": -1},
+		]
+		summary = self._summary(history)
+		self.assertIn("CPU avg 22.9%", summary)
+		self.assertIn("Traffic avg \u2193 228.6 B/s", summary)
+		self.assertIn("\u2248 93.75 KiB total", summary)
+
+	def test_uniform_minute_samples_keep_plain_averages(self):
+		history = [
+			{"t": 1000, "cpu": 10, "network_rx": 100, "network_tx": 0, "delay": -1},
+			{"t": 1060, "cpu": 20, "network_rx": 200, "network_tx": 0, "delay": -1},
+			{"t": 1120, "cpu": 30, "network_rx": 300, "network_tx": 0, "delay": -1},
+		]
+		summary = self._summary(history)
+		self.assertIn("CPU avg 20.0%", summary)
+		self.assertIn("Traffic avg \u2193 200.0 B/s", summary)
+		self.assertIn("\u2248 35.16 KiB total", summary)
+
+
 if __name__ == "__main__":
 	unittest.main()
