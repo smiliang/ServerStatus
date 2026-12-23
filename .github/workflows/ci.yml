@@ -22,7 +22,7 @@ jobs:
           cmake --build build -j2
       - name: Check Python, shell, and JS syntax
         run: |
-          python3 -m py_compile clients/client.py clients/client-psutil.py other/hash-password.py tests/test_clients.py tests/test_smoke.py tests/conftest.py tests/test_integration.py tests/test_env.py
+          python3 -m py_compile clients/client.py clients/client-psutil.py other/hash-password.py tests/test_clients.py tests/test_smoke.py tests/conftest.py tests/test_integration.py tests/test_env.py tests/test_frontend.py
           bash -n clients/client.sh other/client-setup.sh other/sergate.initd
           node --check status/js/serverstatus.js
       - name: Run tests

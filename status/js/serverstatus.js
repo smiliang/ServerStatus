@@ -48,7 +48,7 @@ function bytesToSize(bytes, precision, si)
 	}
 
 	if ((bytes >= 0) && (bytes < kilobyte)) {
-		return bytes + ' B';
+		return bytes.toFixed(precision) + ' B';
 
 	} else if ((bytes >= kilobyte) && (bytes < megabyte)) {
 		ret = (bytes / kilobyte).toFixed(precision) + ' K';
