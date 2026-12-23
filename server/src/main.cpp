@@ -2,6 +2,7 @@
 #include <inttypes.h>
 #include <time.h>
 #include <atomic>
+#include <exception>
 #include <set>
 #include <string>
 #include <detect.h>
@@ -13,25 +14,140 @@
 
 #if defined(CONF_FAMILY_UNIX)
 	#include <signal.h>
+	#include <unistd.h>
+	#include <string.h>
 #endif
 
 #ifndef PRId64
 	#define PRId64 "I64d"
 #endif
 
-static std::atomic<int> gs_Running(1);
-static std::atomic<int> gs_ReloadConfig(0);
+// Signal handlers must only record the signal: dbg_msg() (vsnprintf/printf)
+// is not async-signal-safe. Calling it from a handler that interrupts the
+// same logging call deadlocks the process, so systemd SIGKILLs it after
+// TimeoutStopSec and restarts it with no application log for the shutdown.
+// The main thread logs the signal from normal context instead.
+#if defined(CONF_FAMILY_UNIX)
+static volatile sig_atomic_t gs_Running = 1;
+static volatile sig_atomic_t gs_ReloadConfig = 0;
+static volatile sig_atomic_t gs_ExitSignal = 0; // >0: signal number, -1: worker thread failed
+static volatile sig_atomic_t gs_ReloadSignal = 0;
+static volatile sig_atomic_t gs_FatalHandling = 0;
+#else
+static volatile int gs_Running = 1;
+static volatile int gs_ReloadConfig = 0;
+static volatile int gs_ExitSignal = 0;
+static volatile int gs_ReloadSignal = 0;
+static volatile int gs_FatalHandling = 0;
+#endif
 
 static void ExitFunc(int Signal)
 {
-	dbg_msg("main", "[EXIT] Caught signal %d\n", Signal);
 	gs_Running = 0;
+	gs_ExitSignal = Signal;
 }
 
 static void ReloadFunc(int Signal)
 {
-	dbg_msg("main", "[RELOAD] Caught signal %d\n", Signal);
 	gs_ReloadConfig = 1;
+	gs_ReloadSignal = Signal;
+}
+
+#if defined(CONF_FAMILY_UNIX)
+static void FatalFunc(int Signal)
+{
+	if(gs_FatalHandling)
+		_exit(128 + Signal);
+	gs_FatalHandling = 1;
+	// Only write() is async-signal-safe here: a crash (segfault, assert,
+	// std::terminate) must still leave a line in the journal for systemd
+	// to restart from, instead of a bare "code=... signal=..." entry.
+	const char *pName = "SIG???";
+	switch(Signal)
+	{
+	case SIGSEGV: pName = "SIGSEGV"; break;
+	case SIGABRT: pName = "SIGABRT"; break;
+	case SIGBUS: pName = "SIGBUS"; break;
+	case SIGFPE: pName = "SIGFPE"; break;
+	case SIGILL: pName = "SIGILL"; break;
+	case SIGSYS: pName = "SIGSYS"; break;
+	}
+	static const char aPrefix[] = "[sergate] Fatal signal ";
+	write(STDERR_FILENO, aPrefix, sizeof(aPrefix) - 1);
+	char aNumber[16];
+	int NumberLen = 0;
+	int Value = Signal;
+	do
+	{
+		aNumber[NumberLen++] = (char)('0' + (Value % 10));
+		Value /= 10;
+	} while(Value > 0);
+	for(int i = NumberLen - 1; i >= 0; i--)
+		write(STDERR_FILENO, &aNumber[i], 1);
+	static const char aSuffix[] = " (";
+	write(STDERR_FILENO, aSuffix, sizeof(aSuffix) - 1);
+	write(STDERR_FILENO, pName, strlen(pName));
+	static const char aEnd[] = "): process dying, systemd will restart it\n";
+	write(STDERR_FILENO, aEnd, sizeof(aEnd) - 1);
+	struct sigaction Action;
+	memset(&Action, 0, sizeof(Action));
+	Action.sa_handler = SIG_DFL;
+	sigemptyset(&Action.sa_mask);
+	sigaction(Signal, &Action, 0);
+	// The signal stays blocked while its handler runs; unblock it or
+	// raise() below returns immediately and the _exit() fallback runs
+	// instead of dying by the signal (no core dump, misleading status).
+	sigset_t Set;
+	sigemptyset(&Set);
+	sigaddset(&Set, Signal);
+	sigprocmask(SIG_UNBLOCK, &Set, 0);
+	raise(Signal);
+	_exit(128 + Signal);
+}
+
+static void InstallSignalHandlers()
+{
+	struct sigaction Action;
+	memset(&Action, 0, sizeof(Action));
+	sigemptyset(&Action.sa_mask);
+	// No SA_RESTART: interrupted waits return promptly so the main loop
+	// can observe the flags above and shut down before systemd kills us.
+	Action.sa_handler = ExitFunc;
+	sigaction(SIGINT, &Action, 0);
+	sigaction(SIGTERM, &Action, 0);
+	sigaction(SIGQUIT, &Action, 0);
+	Action.sa_handler = ReloadFunc;
+	sigaction(SIGHUP, &Action, 0);
+	Action.sa_handler = FatalFunc;
+	sigaction(SIGSEGV, &Action, 0);
+	sigaction(SIGABRT, &Action, 0);
+	sigaction(SIGBUS, &Action, 0);
+	sigaction(SIGFPE, &Action, 0);
+	sigaction(SIGILL, &Action, 0);
+	sigaction(SIGSYS, &Action, 0);
+	Action.sa_handler = SIG_IGN;
+	sigaction(SIGPIPE, &Action, 0);
+}
+#endif
+
+static void TerminateFunc()
+{
+	// Backstop for uncaught exceptions escaping a thread (worker threads
+	// catch their own). Log from normal context, then abort so the fatal
+	// signal handler records the crash before systemd restarts us.
+	try
+	{
+		std::rethrow_exception(std::current_exception());
+	}
+	catch(const std::exception &e)
+	{
+		dbg_msg("main", "std::terminate called: uncaught exception: %s", e.what());
+	}
+	catch(...)
+	{
+		dbg_msg("main", "std::terminate called: uncaught non-std exception.");
+	}
+	std::abort();
 }
 
 CConfig::CConfig()
@@ -707,6 +823,8 @@ void CMain::JSONUpdateThread(void *pUser)
 	CClient *pClients = m_pJSONUpdateThreadData->pClients;
 	CConfig *pConfig = m_pJSONUpdateThreadData->pConfig;
 
+	try
+	{
 	while(gs_Running)
 	{
 		// Each client may carry up to HISTORY_MAX_SAMPLES history entries (~84 bytes each).
@@ -967,7 +1085,20 @@ void CMain::JSONUpdateThread(void *pUser)
 		mem_free(aMsgBuff);
 		thread_sleep(1000);
 	}
-	dbg_msg("main", "JSONUpdateThread");
+	}
+	catch(const std::exception &e)
+	{
+		dbg_msg("main", "JSONUpdateThread terminated by exception: %s", e.what());
+		gs_Running = 0;
+		gs_ExitSignal = -1;
+	}
+	catch(...)
+	{
+		dbg_msg("main", "JSONUpdateThread terminated by unknown exception.");
+		gs_Running = 0;
+		gs_ExitSignal = -1;
+	}
+	dbg_msg("main", "JSONUpdateThread exiting.");
 }
 
 void CMain::LoadHistory()
@@ -1233,8 +1364,23 @@ int CMain::ReadConfig()
 void CMain::StartBotThread(void *pBot)
 {
     MessageBot *pBotLocal = (MessageBot*)pBot;
-    //start msg bot
-    pBotLocal->startBot();
+	try
+	{
+		//start msg bot
+		pBotLocal->startBot();
+	}
+	catch(const std::exception &e)
+	{
+		dbg_msg("Bot", "startBot terminated by exception: %s", e.what());
+		gs_Running = 0;
+		gs_ExitSignal = -1;
+	}
+	catch(...)
+	{
+		dbg_msg("Bot", "startBot terminated by unknown exception.");
+		gs_Running = 0;
+		gs_ExitSignal = -1;
+	}
 }
 
 int CMain::Run()
@@ -1246,8 +1392,16 @@ int CMain::Run()
 		return 1;
 
 	LoadHistory();
+	dbg_msg("main", "Listening on %s:%d (verbose=%d, config=%s, web-dir=%s)",
+		m_Config.m_aBindAddr[0] ? m_Config.m_aBindAddr : "*", m_Config.m_Port,
+		m_Config.m_Verbose ? 1 : 0, m_Config.m_aConfigFile, m_Config.m_aWebDir);
 
     void *BotThread = thread_create_ex(StartBotThread, &m_msgBot);
+	if(!BotThread)
+	{
+		dbg_msg("main", "Failed to create bot thread; exiting.");
+		return 1;
+	}
 
 	// Start JSON Update Thread
 	m_JSONUpdateThreadData.m_ReloadRequired = 2;
@@ -1256,13 +1410,23 @@ int CMain::Run()
 	m_JSONUpdateThreadData.pMsgBot = &m_msgBot;
 	m_JSONUpdateThreadData.pClientsMutex = &m_ClientsMutex;
 	void *LoadThread = thread_create_ex(JSONUpdateThread, &m_JSONUpdateThreadData);
+	if(!LoadThread)
+	{
+		dbg_msg("main", "Failed to create JSON update thread; exiting.");
+		m_msgBot.Stop();
+		thread_wait(BotThread);
+		return 1;
+	}
 	//thread_detach(LoadThread);
     
 	while(gs_Running)
 	{
 		if(gs_ReloadConfig)
 		{
+			int ReloadSignal = gs_ReloadSignal;
 			gs_ReloadConfig = 0;
+			gs_ReloadSignal = 0;
+			dbg_msg("main", "[RELOAD] Caught signal %d, reloading configuration.", ReloadSignal);
 			if(ReadConfig())
 				dbg_msg("main", "Reload failed, keeping previous configuration.");
 			else
@@ -1275,11 +1439,16 @@ int CMain::Run()
 		net_socket_read_wait(*m_Server.Network()->Socket(), 10);
 	}
 
+	if(gs_ExitSignal > 0)
+		dbg_msg("main", "[EXIT] Caught signal %d, shutting down.", gs_ExitSignal);
+	else if(gs_ExitSignal < 0)
+		dbg_msg("main", "[EXIT] Worker thread failed, shutting down.");
 	dbg_msg("server", "Closing.");
 	m_Server.Network()->Close();
 	m_msgBot.Stop();
     thread_wait(BotThread);
 	thread_wait(LoadThread);
+	dbg_msg("server", "Shutdown complete.");
 
 	return 0;
 }
@@ -1288,14 +1457,15 @@ int main(int argc, const char *argv[])
 {
 	int RetVal;
 	dbg_logger_stdout();
-
-	#if defined(CONF_FAMILY_UNIX)
-		signal(SIGINT, ExitFunc);
-		signal(SIGTERM, ExitFunc);
-		signal(SIGQUIT, ExitFunc);
-		signal(SIGHUP, ReloadFunc);
-		signal(SIGPIPE, SIG_IGN);
-	#endif
+#if defined(CONF_FAMILY_UNIX)
+	InstallSignalHandlers();
+#endif
+	std::set_terminate(TerminateFunc);
+#if defined(CONF_FAMILY_UNIX)
+	dbg_msg("main", "sergate starting (pid=%d)", (int)getpid());
+#else
+	dbg_msg("main", "sergate starting");
+#endif
 
 	char aUsage[128];
 	CConfig Config;
@@ -1344,6 +1514,7 @@ int main(int argc, const char *argv[])
 			if(bExplicitEnv)
 			{
 				dbg_msg("main", "ERROR: Can't open env file: %s", pEnvFile);
+				dbg_msg("main", "sergate exiting with code 1");
 				return 1;
 			}
 		}
@@ -1377,6 +1548,7 @@ int main(int argc, const char *argv[])
 	if(!fs_is_dir(Config.m_aWebDir))
 	{
 		dbg_msg("main", "ERROR: Can't find web directory: %s", Config.m_aWebDir);
+		dbg_msg("main", "sergate exiting with code 1");
 		return 1;
 	}
 
@@ -1389,5 +1561,6 @@ int main(int argc, const char *argv[])
 	CMain Main(Config);
 	RetVal = Main.Run();
 
+	dbg_msg("main", "sergate exiting with code %d", RetVal);
 	return RetVal;
 }

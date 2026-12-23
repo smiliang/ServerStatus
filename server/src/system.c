@@ -383,10 +383,18 @@ void *thread_create_ex(void (*threadfunc)(void *), void *u)
 {
 #if defined(CONF_FAMILY_UNIX)
 	pthread_t id;
-	pthread_create(&id, NULL, (void *(*)(void*))threadfunc, u);
+	int Result = pthread_create(&id, NULL, (void *(*)(void*))threadfunc, u);
+	if(Result != 0)
+	{
+		dbg_msg("system", "pthread_create failed: %s", strerror(Result));
+		return 0;
+	}
 	return (void*)id;
 #elif defined(CONF_FAMILY_WINDOWS)
-	return CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)threadfunc, u, 0, NULL);
+	void *Thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)threadfunc, u, 0, NULL);
+	if(!Thread)
+		dbg_msg("system", "CreateThread failed");
+	return Thread;
 #else
 	#error not implemented
 #endif
@@ -394,6 +402,8 @@ void *thread_create_ex(void (*threadfunc)(void *), void *u)
 
 void thread_wait(void *thread)
 {
+	if(!thread)
+		return;
 #if defined(CONF_FAMILY_UNIX)
 	pthread_join((pthread_t)thread, NULL);
 #elif defined(CONF_FAMILY_WINDOWS)

@@ -1,7 +1,13 @@
 [Unit]
 Description=ServerStatus Master Server
-After=syslog.target
 After=network.target
+# Restart only on failure: a clean `systemctl stop`/`restart` exits 0 and
+# must not be treated (and logged) as a crash. StartLimit* stops a bad
+# config from restart-looping forever. sergate logs the signal that ended
+# it and any fatal signal before dying, so `journalctl -u sergate -b`
+# always shows why it restarted.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -12,13 +18,22 @@ Group=http
 # password_env values. Optional (-): sergate also auto-discovers
 # server.env next to its config file.
 EnvironmentFile=-/usr/local/share/ServerStatus/server/server.env
-ExecStart=/usr/local/share/ServerStatus/server/sergate -d /home/botox.bz/status
+ExecStart=/usr/local/share/ServerStatus/server/sergate -c /usr/local/share/ServerStatus/server/config.json -d /home/botox.bz/status -v
 ExecReload=/bin/kill -HUP $MAINPID
-StandardOutput=syslog
-StandardError=syslog
+# journal, not syslog: journald is always running, so startup, shutdown
+# and crash lines survive a restart and are readable with
+# `journalctl -u sergate -b`. StandardOutput=syslog silently loses them
+# when no external syslog daemon is running.
+StandardOutput=journal
+StandardError=journal
 SyslogIdentifier=sergate
 RemainAfterExit=no
-Restart=always
+KillSignal=SIGTERM
+# sergate shuts down promptly (10ms socket wait, 1s JSON thread); do not
+# let a wedged worker turn a restart into a 90s wait ending in SIGKILL
+# with no application log.
+TimeoutStopSec=15s
+Restart=on-failure
 RestartSec=5s
 
 [Install]
