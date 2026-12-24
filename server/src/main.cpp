@@ -1372,14 +1372,10 @@ void CMain::StartBotThread(void *pBot)
 	catch(const std::exception &e)
 	{
 		dbg_msg("Bot", "startBot terminated by exception: %s", e.what());
-		gs_Running = 0;
-		gs_ExitSignal = -1;
 	}
 	catch(...)
 	{
 		dbg_msg("Bot", "startBot terminated by unknown exception.");
-		gs_Running = 0;
-		gs_ExitSignal = -1;
 	}
 }
 

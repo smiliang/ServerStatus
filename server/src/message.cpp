@@ -293,6 +293,17 @@ void MessageBot::readChatId()
     free(pFileData);
 }
 
+static bool SleepInterruptible(const std::atomic<bool> &Stop, int Milliseconds)
+{
+    while (Milliseconds > 0 && !Stop.load())
+    {
+        int Chunk = Milliseconds > 100 ? 100 : Milliseconds;
+        thread_sleep(Chunk);
+        Milliseconds -= Chunk;
+    }
+    return !Stop.load();
+}
+
 void MessageBot::startBot()
 {
     readChatId();
@@ -306,47 +317,68 @@ void MessageBot::startBot()
     }
     const std::string ChatPasswd(pChatPasswd);
 
-    try {
-        m_bot = new TgBot::Bot(pBotToken);
-        m_bot->getEvents().onCommand("start", [&](TgBot::Message::Ptr message) {
-            if (!message->chat)
-                return;
-            m_bot->getApi().sendMessage(message->chat->id, "Hi!");
-        });
-        m_bot->getEvents().onAnyMessage([&](TgBot::Message::Ptr message) {
-            if (!message->chat)
-                return;
-            const std::string Text = message->text.value_or("");
-            if (Text.rfind("/start", 0) == 0) {
-                return;
-            }
-            if (Text.rfind("passwd ", 0) == 0) {
-                if (SecureEqual(Text.substr(7), ChatPasswd)) {
-                    if (setChatId(message->chat->id))
-                    {
-                        m_bot->getApi().sendMessage(message->chat->id, "Connection succeeded.");
+    TgBot::TgLongPoll *pLongPoll = nullptr;
+    bool bHandlersRegistered = false;
+    int BackoffMs = 1000;
+    while (!m_Stop.load()) {
+        try {
+            if (!m_bot)
+                m_bot = new TgBot::Bot(pBotToken);
+            if (!bHandlersRegistered) {
+                m_bot->getEvents().onCommand("start", [&](TgBot::Message::Ptr message) {
+                    if (!message->chat)
+                        return;
+                    m_bot->getApi().sendMessage(message->chat->id, "Hi!");
+                });
+                m_bot->getEvents().onAnyMessage([&](TgBot::Message::Ptr message) {
+                    if (!message->chat)
+                        return;
+                    const std::string Text = message->text.value_or("");
+                    if (Text.rfind("/start", 0) == 0) {
+                        return;
                     }
-                    else {
-                        m_bot->getApi().sendMessage(message->chat->id, "Temporary connection.");
+                    if (Text.rfind("passwd ", 0) == 0) {
+                        if (SecureEqual(Text.substr(7), ChatPasswd)) {
+                            if (setChatId(message->chat->id))
+                            {
+                                m_bot->getApi().sendMessage(message->chat->id, "Connection succeeded.");
+                            }
+                            else {
+                                m_bot->getApi().sendMessage(message->chat->id, "Temporary connection.");
+                            }
+                        }
+                        return;
                     }
-                }
-                return;
+                    int64_t ChatId = m_chatId.load();
+                    if (ChatId > 0 && message->chat->id == ChatId) {
+                        m_bot->getApi().sendMessage(ChatId, "The Connection is alive.");
+                    }
+                });
+                bHandlersRegistered = true;
             }
-            int64_t ChatId = m_chatId.load();
-            if (ChatId > 0 && message->chat->id == ChatId) {
-                m_bot->getApi().sendMessage(ChatId, "The Connection is alive.");
-            }
-        });
 
-        dbg_msg("Bot username: %s\n", m_bot->getApi().getMe()->username.value_or("").c_str());
-        TgBot::TgLongPoll longPoll(*m_bot, 100, 1);
-        while (!m_Stop.load()) {
-            dbg_msg("Bot", "Long poll started \n");
-            longPoll.start();
+            dbg_msg("Bot username: %s", m_bot->getApi().getMe()->username.value_or("").c_str());
+            if (!pLongPoll)
+                pLongPoll = new TgBot::TgLongPoll(*m_bot, 100, 1);
+            while (!m_Stop.load()) {
+                dbg_msg("Bot", "Long poll started");
+                pLongPoll->start();
+                BackoffMs = 1000;
+            }
+            break;
+        } catch (const std::exception &e) {
+            dbg_msg("Bot", "error: %s - retrying in %d ms", e.what(), BackoffMs);
+            if (!SleepInterruptible(m_Stop, BackoffMs))
+                break;
+            BackoffMs = BackoffMs * 2 > 30000 ? 30000 : BackoffMs * 2;
+        } catch (...) {
+            dbg_msg("Bot", "unknown error - retrying in %d ms", BackoffMs);
+            if (!SleepInterruptible(m_Stop, BackoffMs))
+                break;
+            BackoffMs = BackoffMs * 2 > 30000 ? 30000 : BackoffMs * 2;
         }
-    } catch (TgBot::TgException& e) {
-        dbg_msg("Bot", "error: %s\n", e.what());
     }
+    delete pLongPoll;
 }
 
 void MessageBot::sendMessage(char *msg)
@@ -358,7 +390,9 @@ void MessageBot::sendMessage(char *msg)
     }
     try {
         m_bot->getApi().sendMessage(ChatId, std::string(msg));
-    } catch (TgBot::TgException& e) {
+    } catch (const std::exception &e) {
         dbg_msg("Bot", "sendMessage error: %s", e.what());
+    } catch (...) {
+        dbg_msg("Bot", "sendMessage error: unknown exception");
     }
 }

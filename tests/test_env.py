@@ -184,5 +184,35 @@ class EnvServerTest(unittest.TestCase):
                          self.root.joinpath("server.log").read_text(errors="replace"))
         self.assertTrue(self.auth_ok("plain", "pw-plain"))
 
+    def test_bot_transport_failure_does_not_kill_server(self):
+        # A dead proxy makes every Telegram request fail fast with a curl
+        # error (a plain std::runtime_error, not TgException). The bot
+        # must log and retry; sergate itself must keep serving clients.
+        env_file = self.root / "server.env"
+        env_file.write_text(
+            "SERVERSTATUS_BOT_TOKEN=123456:ABC-dummy-token\n"
+            "SERVERSTATUS_CHAT_PASSWD=dummy-chat-password\n")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SERVERSTATUS_BOT_TOKEN", "SERVERSTATUS_CHAT_PASSWD",
+                            "no_proxy", "NO_PROXY")}
+        for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+            env[var] = "http://127.0.0.1:1"
+        self.start(["-e", str(env_file)], env=env)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            self.log.flush()
+            if "retrying in" in self.root.joinpath("server.log").read_text(errors="replace"):
+                break
+            if self.server.poll() is not None:
+                break
+            time.sleep(0.1)
+        self.assertIsNone(self.server.poll())
+        self.log.flush()
+        self.assertIn("retrying in",
+                      self.root.joinpath("server.log").read_text(errors="replace"))
+        self.assertNotIn("Worker thread failed",
+                         self.root.joinpath("server.log").read_text(errors="replace"))
+        self.assertTrue(self.auth_ok("plain", "pw-plain"))
+
 if __name__ == "__main__":
     unittest.main()
